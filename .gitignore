@@ -1,0 +1,16 @@
+# dependencies
+node_modules/
+
+# logs
+*.log
+
+# OS junk
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# editor / IDE
+.idea/
+.vscode/
+*.swp
+*.swo

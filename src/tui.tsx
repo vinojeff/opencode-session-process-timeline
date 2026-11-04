@@ -1,5 +1,5 @@
 /** @jsxImportSource @opentui/solid */
-import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
 import { formatClock, formatDuration, statusLabel, type ProcessEvent, type Turn } from "./model.js"
 import { replay, type LogClient } from "./log.js"
@@ -44,6 +44,7 @@ function ProcessPanel(props: { sessionID: string }) {
   const [now, setNow] = createSignal(Date.now())
   const [error, setError] = createSignal("")
   const [cursor, setCursor] = createSignal(0)
+  const [initialized, setInitialized] = createSignal(false)
 
   const timer = setInterval(() => setNow(Date.now()), 1000)
   onCleanup(() => clearInterval(timer))
@@ -90,6 +91,15 @@ function ProcessPanel(props: { sessionID: string }) {
   })
   const eventCount = createMemo(() => rows().filter((row) => row.kind === "event").length)
   const selected = createMemo(() => Math.min(cursor(), Math.max(0, eventCount() - 1)))
+  // Default-select the newest process when the panel first receives data, then
+  // keep that position while new rows stream in.
+  createEffect(() => {
+    const count = eventCount()
+    if (!initialized() && count > 0) {
+      setCursor(count - 1)
+      setInitialized(true)
+    }
+  })
   const openCount = createMemo(() => turns().reduce((n, turn) => n + turn.events.filter((event) => event.kind === "opened").length, 0))
   const closedCount = createMemo(() => turns().reduce((n, turn) => n + turn.events.filter((event) => event.kind === "closed").length, 0))
 
@@ -112,6 +122,20 @@ function ProcessPanel(props: { sessionID: string }) {
 
   const locate = (event: ProcessEvent | undefined) => {
     if (!event) return
+    if (event.body) {
+      context.ui.dialog.set({ size: "medium" })
+      context.ui.dialog.show(() => (
+        <box flexDirection="column" gap={1} padding={1}>
+          <text fg={base}>{event.op === "thinking" ? "◈ thinking" : trim(event.label, 100)}</text>
+          <text fg={muted}>{`${statusLabel(event)} · ${formatDuration(event.started, event.ended, now())}`}</text>
+          <scrollbox flexGrow={1} flexShrink={1} flexDirection="column" scrollY={true} viewportCulling={true} maxHeight={18}>
+            <text fg={muted}>{event.body}</text>
+          </scrollbox>
+          <text fg={muted}>press esc to close</text>
+        </box>
+      ))
+      return
+    }
     if (event.messageId && scrollToMessage(context, event.messageId)) return
     context.ui.dialog.show(() => (
       <box flexDirection="column" gap={1} padding={1}>
@@ -144,7 +168,7 @@ function ProcessPanel(props: { sessionID: string }) {
         <text fg={danger}>{error()}</text>
       </Show>
       <Show when={eventCount() > 0} fallback={<text fg={muted}>No operations in this session yet.</text>}>
-        <box flexDirection="column">
+        <scrollbox flexGrow={1} flexDirection="column" scrollY={true} viewportCulling={true} stickyStart="bottom" stickyScroll={true}>
           <For each={rows()}>
             {(row) => {
               if (row.kind === "turn") {
@@ -175,7 +199,7 @@ function ProcessPanel(props: { sessionID: string }) {
               )
             }}
           </For>
-        </box>
+        </scrollbox>
       </Show>
     </box>
   )
@@ -216,6 +240,7 @@ function opBadge(op: string): string {
     case "write": return "✎"
     case "edit": return "≡"
     case "glob": return "*"
+    case "thinking": return "◈"
     default: return "·"
   }
 }
@@ -225,7 +250,8 @@ function opColor(op: string, success: string, base: string, muted: string): stri
     case "shell": return success
     case "grep":
     case "read":
-    case "glob": return base
+    case "glob":
+    case "thinking": return base
     case "write":
     case "edit": return base
     default: return muted

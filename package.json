@@ -1,6 +1,6 @@
 {
   "name": "opencode-session-process-timeline",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Show the shell/process timeline of an OpenCode session in the TUI and Desktop GUI.",
   "type": "module",
   "exports": {

@@ -20,6 +20,14 @@ function Timeline(props: { sessionID: string }) {
   const [filter, setFilter] = createSignal<"all" | "open" | "closed">("all")
   const [now, setNow] = createSignal(Date.now())
   const [error, setError] = createSignal("")
+  const [openTurns, setOpenTurns] = createSignal<Set<string>>(new Set())
+  const toggleTurn = (id: string, isOpen: boolean) =>
+    setOpenTurns((prev) => {
+      const next = new Set(prev)
+      if (isOpen) next.add(id)
+      else next.delete(id)
+      return next
+    })
 
   const timer = setInterval(() => setNow(Date.now()), 1000)
   onCleanup(() => clearInterval(timer))
@@ -88,8 +96,12 @@ function Timeline(props: { sessionID: string }) {
       <div>
         <style>{css}</style>
         <div class="spt-dlg">
-          <div class="spt-dlg-t">{trim(event.label, 100)}</div>
-          {event.op === "shell" && event.command && event.command !== event.label ? <pre class="spt-dlg-cmd">{event.command}</pre> : null}
+          <div class="spt-dlg-t">{trim(event.op === "thinking" ? "💭 thinking" : event.label, 100)}</div>
+          {event.body || (event.op === "shell" && event.command && event.command !== event.label) ? (
+            <div class="spt-dlg-scroll">
+              <pre class="spt-dlg-cmd">{event.body ?? event.command}</pre>
+            </div>
+          ) : null}
           <div class="spt-dlg-meta">
             {meta.map((line) => (
               <div>{line}</div>
@@ -115,16 +127,16 @@ function Timeline(props: { sessionID: string }) {
         <div class="spt-error">{error()}</div>
       </Show>
       <Show when={totalCount() > 0} fallback={<div class="spt-empty">{ctx.t("empty")}</div>}>
-        <For each={visibleTurns()}>
+        <For each={visibleTurns()} by={(turn) => turn.id}>
           {(turn) => (
-            <details class="spt-turn">
+            <details class="spt-turn" open={openTurns().has(turn.id)} onToggle={(e) => toggleTurn(turn.id, (e.currentTarget as HTMLDetailsElement).open)}>
               <summary class="spt-turn-head">
                 <time>{formatClock(turn.time)}</time>
                 <strong>{trim(turn.text, 120)}</strong>
                 <em>{turn.events.length} ops</em>
               </summary>
               <ol class="spt-events">
-                <For each={turn.events}>
+                <For each={turn.events} by={(event) => event.id}>
                   {(event) => (
                     <li class={event.kind} title={`${event.label} — click to locate`} onClick={() => locate(event)}>
                       <time>{formatClock(event.kind === "closed" ? (event.ended ?? event.started) : event.started)}</time>
@@ -178,14 +190,16 @@ const css = `
 .spt-badge.shell { color: #3fb950; }
 .spt-badge.grep, .spt-badge.read, .spt-badge.glob { color: #58a6ff; }
 .spt-badge.write, .spt-badge.edit { color: #d29922; }
+.spt-badge.thinking { color: #a371f7; }
 .spt strong, .spt em { display: block; font-style: normal; font-weight: 500; }
 .spt strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .spt em { opacity: .62; font-size: 11px; }
-.spt-dlg { font: 12px/1.5 ui-sans-serif, system-ui, sans-serif; color: var(--text-base, #d7dce2); min-width: 320px; }
-.spt-dlg-t { font-weight: 600; margin-bottom: 6px; }
-.spt-dlg-cmd { background: color-mix(in srgb, currentColor 6%, transparent); border: 1px solid color-mix(in srgb, currentColor 14%, transparent); border-radius: 6px; padding: 8px; white-space: pre-wrap; word-break: break-all; margin: 0 0 8px; }
-.spt-dlg-meta { opacity: .85; margin-bottom: 10px; }
-.spt-dlg button { border: 1px solid color-mix(in srgb, currentColor 18%, transparent); background: transparent; color: inherit; border-radius: 6px; padding: 4px 12px; cursor: pointer; }
+.spt-dlg { font: 12px/1.5 ui-sans-serif, system-ui, sans-serif; color: var(--text-base, #d7dce2); min-width: 340px; max-width: 720px; display: flex; flex-direction: column; max-height: 72vh; }
+.spt-dlg-t { font-weight: 600; margin-bottom: 6px; flex: none; }
+.spt-dlg-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; border: 1px solid color-mix(in srgb, currentColor 14%, transparent); border-radius: 6px; background: color-mix(in srgb, currentColor 6%, transparent); }
+.spt-dlg-cmd { white-space: pre-wrap; word-break: break-word; padding: 8px; margin: 0; }
+.spt-dlg-meta { opacity: .85; margin: 8px 0 10px; flex: none; }
+.spt-dlg button { flex: none; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); background: transparent; color: inherit; border-radius: 6px; padding: 4px 12px; cursor: pointer; }
 `
 
 function trim(value: string, max: number) {
@@ -200,6 +214,7 @@ function opBadge(op: string): string {
     case "write": return "✎"
     case "edit": return "≡"
     case "glob": return "*"
+    case "thinking": return "💭"
     default: return "·"
   }
 }

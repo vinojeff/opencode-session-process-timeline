@@ -1,4 +1,4 @@
-import { applyShell, applyTool, type Op, type ProcessEvent, type ShellLike, type ToolCallLike, type Turn } from "./model.js"
+import { applyShell, applyThinking, applyTool, type Op, type ProcessEvent, type ShellLike, type ToolCallLike, type Turn } from "./model.js"
 
 export type LogClient = {
   message: {
@@ -36,8 +36,9 @@ export async function replay(client: LogClient, sessionID: string, signal?: Abor
       }
       turns.push(current)
     }
+    const reasoning = reasoningOf(message)
     const toolParts = toolsWithNote(message)
-    if (toolParts.length === 0) continue
+    if (!reasoning && toolParts.length === 0) continue
     if (!current) {
       current = {
         id: `turn-${turns.length}`,
@@ -48,6 +49,7 @@ export async function replay(client: LogClient, sessionID: string, signal?: Abor
       turns.push(current)
     }
     const mid = message.id
+    if (reasoning) current.events = applyThinking(current.events, reasoning, mid)
     for (const { call, note } of toolParts) {
       current.events = fold(current.events, call, note, mid)
     }
@@ -137,6 +139,24 @@ function isOpenCodeMeta(command: string | undefined): boolean {
   if (_OC_META_RE.test(c)) return true
   if (/opencode-cli|opencode-client|\bopencode\.(log|db)\b/i.test(c)) return true
   return false
+}
+
+/** Find the reasoning (thinking) part of an assistant message, if any. */
+function reasoningOf(message: ChatMessage): { text: string; created?: number; completed?: number } | undefined {
+  const parts = Array.isArray(message.content) ? message.content : []
+  for (const part of parts) {
+    if (!part || typeof part !== "object") continue
+    const p = part as Record<string, unknown>
+    if (p.type === "reasoning") {
+      const time = (p.time ?? {}) as { created?: unknown; completed?: unknown }
+      return {
+        text: typeof p.text === "string" ? p.text : "",
+        created: typeof time.created === "number" ? time.created : undefined,
+        completed: typeof time.completed === "number" ? time.completed : undefined,
+      }
+    }
+  }
+  return undefined
 }
 
 function toolsWithNote(message: ChatMessage): { call: ToolCallLike; note: string }[] {

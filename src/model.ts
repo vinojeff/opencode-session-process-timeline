@@ -1,7 +1,7 @@
 export type ProcessStatus = "running" | "exited" | "timeout" | "killed" | "error"
 
 /** The kind of operation a timeline row represents. */
-export type Op = "shell" | "grep" | "read" | "write" | "edit" | "glob" | "other"
+export type Op = "shell" | "grep" | "read" | "write" | "edit" | "glob" | "thinking" | "other"
 
 export interface ProcessEvent {
   readonly id: string
@@ -13,6 +13,8 @@ export interface ProcessEvent {
   readonly label: string
   /** Concise key facts for the secondary line (path, line range, size, old→new). */
   readonly detail: string
+  /** Full content revealed when the row is clicked (e.g. the reasoning text of a thinking row). */
+  readonly body?: string
   readonly pid?: number
   readonly cwd?: string
   readonly status: ProcessStatus
@@ -121,10 +123,35 @@ export function applyTool(events: ProcessEvent[], op: Op, call: ToolCallLike, at
     command: clip(stringVal(input.path ?? input.command), 200) || op,
     label,
     detail,
+    body: fileBody(op, call.state),
     status,
     started,
     ended: status === "running" ? undefined : ended ?? at,
     note: note.trim() || undefined,
+    messageId,
+  }
+  const without = events.filter((e) => e.id !== id)
+  return [...without, event].slice(-MAX)
+}
+
+/** Build a thinking (reasoning) row from a reasoning part of an assistant message. */
+export function applyThinking(events: ProcessEvent[], reasoning: { text: string; created?: number; completed?: number }, messageId?: string) {
+  const text = reasoning.text.trim()
+  const started = reasoning.created ?? Date.now()
+  const completed = reasoning.completed
+  const running = completed == null
+  const id = `${messageId ?? "think"}:${started}`
+  const event: ProcessEvent = {
+    id,
+    kind: running ? "opened" : "closed",
+    op: "thinking",
+    command: "",
+    label: "thinking",
+    detail: clip(text, 60),
+    status: running ? "running" : "exited",
+    started,
+    ended: running ? undefined : completed,
+    body: text || undefined,
     messageId,
   }
   const without = events.filter((e) => e.id !== id)
@@ -139,6 +166,31 @@ function stringVal(v: unknown): string {
 
 function numVal(v: unknown): number | undefined {
   return isNumber(v) ? v : undefined
+}
+
+/** Extract the full file/relevant content for click-through (read content, write content, edit old→new). */
+function fileBody(op: Op, state: ToolCallLike["state"]): string | undefined {
+  if (!state) return undefined
+  const input = state.input && typeof state.input === "object" ? (state.input as Record<string, unknown>) : {}
+  const output = state.content?.[0]?.text ?? ""
+  switch (op) {
+    case "read":
+      return clip(output, 24000) || undefined
+    case "write": {
+      const c = stringVal(input.content)
+      return c ? clip(c, 24000) : undefined
+    }
+    case "edit": {
+      const o = stringVal(input.oldString)
+      const n = stringVal(input.newString)
+      return o || n ? clip(`${o}\n──────────→\n${n}`, 24000) : undefined
+    }
+    case "grep":
+    case "glob":
+      return clip(output, 24000) || undefined
+    default:
+      return undefined
+  }
 }
 
 /** Concise, informative headline + key facts for a non-shell tool call. */

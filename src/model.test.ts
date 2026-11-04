@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { applyShell, describeTool, formatDuration, statusLabel } from "./model.js"
+import { applyShell, applyThinking, describeTool, formatDuration, statusLabel } from "./model.js"
 import { replay } from "./log.js"
 
 test("open then close collapses to a single process row", () => {
@@ -73,4 +73,84 @@ test("describeTool produces concise, substantive summaries for file ops", () => 
   const eNote = describeTool("edit", { path: "src/x.ts", oldString: "a", newString: "b" }, "bump the timeout")
   assert.equal(eNote.label, "bump the timeout")
   assert.match(eNote.detail, /src\/x\.ts/)
+})
+
+test("applyThinking builds a thinking row with duration and body", () => {
+  const events = applyThinking([], { text: "thinking about the issue", created: 1_000, completed: 4_000 }, "msg1")
+  assert.equal(events.length, 1)
+  assert.equal(events[0].op, "thinking")
+  assert.equal(events[0].kind, "closed")
+  assert.equal(events[0].label, "thinking")
+  assert.equal(events[0].detail, "thinking about the issue")
+  assert.equal(events[0].body, "thinking about the issue")
+  assert.equal(events[0].started, 1_000)
+  assert.equal(events[0].ended, 4_000)
+  assert.equal(events[0].messageId, "msg1")
+})
+
+test("replay records reasoning as a thinking row before the tool calls", async () => {
+  const turns = await replay(
+    {
+      message: {
+        async list() {
+          return {
+            data: [
+              { id: "u1", type: "user", text: "fix the bug", time: { created: 500 }, content: [] },
+              {
+                id: "a1",
+                type: "assistant",
+                time: { created: 1_000 },
+                content: [
+                  { type: "reasoning", text: "Let me check the config first.", time: { created: 1_000, completed: 3_000 } },
+                  { type: "tool", id: "call_1", name: "read", state: { status: "completed", input: { path: "src/config.ts" } }, time: { ran: 3_500, completed: 3_600 } },
+                ],
+              },
+            ],
+          }
+        },
+      },
+    },
+    "ses_think",
+  )
+  assert.equal(turns.length, 1)
+  const events = turns[0].events
+  assert.equal(events[0]?.op, "thinking")
+  assert.equal(events[0]?.body, "Let me check the config first.")
+  assert.equal(events[0]?.started, 1_000)
+  assert.equal(events[0]?.ended, 3_000)
+  assert.equal(events[1]?.op, "read")
+  assert.equal(events[1]?.command, "src/config.ts")
+})
+
+test("file ops populate body so click-through shows the full content", async () => {
+  const turns = await replay(
+    {
+      message: {
+        async list() {
+          return {
+            data: [
+              { id: "u1", type: "user", text: "handle files", time: { created: 500 }, content: [] },
+              {
+                id: "a1",
+                type: "assistant",
+                time: { created: 1_000 },
+                content: [
+                  { type: "tool", id: "c1", name: "read", state: { status: "completed", input: { path: "src/a.txt", offset: 1, limit: 2 }, content: [{ type: "text", text: "line1\nline2" }] }, time: { ran: 1_000, completed: 1_100 } },
+                  { type: "tool", id: "c2", name: "edit", state: { status: "completed", input: { path: "src/b.ts", oldString: "a", newString: "b" } }, time: { ran: 1_200, completed: 1_300 } },
+                ],
+              },
+            ],
+          }
+        },
+      },
+    },
+    "ses_file",
+  )
+  const evs = turns[0].events
+  assert.equal(evs[0]?.op, "read")
+  assert.equal(evs[0]?.body, "line1\nline2")
+  assert.equal(evs[1]?.op, "edit")
+  assert.ok(evs[1]?.body?.includes("a"))
+  assert.ok(evs[1]?.body?.includes("b"))
+  assert.ok(evs[1]?.body?.includes("→"))
 })

@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
-import { formatClock, formatDuration, statusLabel, type ProcessEvent } from "./model.js"
+import { formatClock, formatDuration, statusLabel, type ProcessEvent, type Turn } from "./model.js"
 import { replay, type LogClient } from "./log.js"
 
 const PANEL = "session-process-timeline.procs"
@@ -35,9 +35,11 @@ export default Plugin.define({
   },
 })
 
+type Row = { kind: "turn"; turn: Turn } | { kind: "event"; turn: Turn; event: ProcessEvent; index: number }
+
 function ProcessPanel(props: { sessionID: string }) {
   const context = usePlugin()
-  const [events, setEvents] = createSignal<ProcessEvent[]>([])
+  const [turns, setTurns] = createSignal<Turn[]>([])
   const [filter, setFilter] = createSignal<"all" | "open" | "closed">("all")
   const [now, setNow] = createSignal(Date.now())
   const [error, setError] = createSignal("")
@@ -51,7 +53,7 @@ function ProcessPanel(props: { sessionID: string }) {
     setError("")
     void replay(context.client as unknown as LogClient, sessionID, controller.signal)
       .then((loaded) => {
-        if (!controller.signal.aborted) setEvents(loaded)
+        if (!controller.signal.aborted) setTurns(loaded)
       })
       .catch((cause: unknown) => {
         if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause))
@@ -67,21 +69,65 @@ function ProcessPanel(props: { sessionID: string }) {
   })
   onCleanup(stop)
 
-  const visible = createMemo(() => events().filter((event) => filter() === "all" || (filter() === "open" ? event.kind === "opened" : event.kind === "closed")))
-  const selected = createMemo(() => Math.min(cursor(), Math.max(0, visible().length - 1)))
-  const openCount = createMemo(() => events().filter((event) => event.kind === "opened").length)
-  const closedCount = createMemo(() => events().filter((event) => event.kind === "closed").length)
+  const visibleTurns = createMemo(() =>
+    turns()
+      .map((turn) => ({
+        ...turn,
+        events: turn.events.filter(
+          (event) => filter() === "all" || (filter() === "open" ? event.kind === "opened" : event.kind === "closed"),
+        ),
+      }))
+      .filter((turn) => turn.events.length > 0),
+  )
+  const rows = createMemo<Row[]>(() => {
+    const out: Row[] = []
+    let i = 0
+    for (const turn of visibleTurns()) {
+      out.push({ kind: "turn", turn })
+      for (const event of turn.events) out.push({ kind: "event", turn, event, index: i++ })
+    }
+    return out
+  })
+  const eventCount = createMemo(() => rows().filter((row) => row.kind === "event").length)
+  const selected = createMemo(() => Math.min(cursor(), Math.max(0, eventCount() - 1)))
+  const openCount = createMemo(() => turns().reduce((n, turn) => n + turn.events.filter((event) => event.kind === "opened").length, 0))
+  const closedCount = createMemo(() => turns().reduce((n, turn) => n + turn.events.filter((event) => event.kind === "closed").length, 0))
 
   context.keymap.layer(() => ({
     commands: [
       { id: "procs.up", bind: "up", run: () => setCursor((value) => Math.max(0, value - 1)) },
-      { id: "procs.down", bind: "down", run: () => setCursor((value) => Math.min(visible().length - 1, value + 1)) },
+      { id: "procs.down", bind: "down", run: () => setCursor((value) => Math.min(eventCount() - 1, value + 1)) },
       { id: "procs.all", bind: "a", run: () => setFilter("all") },
       { id: "procs.open", bind: "o", run: () => setFilter("open") },
       { id: "procs.closed", bind: "c", run: () => setFilter("closed") },
+      { id: "procs.locate", bind: "enter", run: () => locate(selectedEvent()) },
       { id: "procs.close", bind: "escape", run: () => context.ui.panel.close() },
     ],
   }))
+
+  const selectedEvent = (): ProcessEvent | undefined =>
+    rows()
+      .filter((row): row is Extract<Row, { kind: "event" }> => row.kind === "event")
+      .find((row) => row.index === selected())?.event
+
+  const locate = (event: ProcessEvent | undefined) => {
+    if (!event) return
+    if (event.messageId && scrollToMessage(context, event.messageId)) return
+    context.ui.dialog.show(() => (
+      <box flexDirection="column" gap={1} padding={1}>
+        <text>{trim(event.label, 80)}</text>
+        {event.detail ? <text fg={muted}>{trim(event.detail, 120)}</text> : null}
+        {event.op === "shell" && event.command && event.command !== event.label ? <text fg={muted}>{trim(event.command, 160)}</text> : null}
+        <text fg={muted}>
+          {opBadge(event.op)} {statusLabel(event)}
+          {event.pid !== undefined ? ` pid ${event.pid}` : ""}
+          {` ${formatDuration(event.started, event.ended, now())}`}
+        </text>
+        <text fg={muted}>message: {event.messageId ?? "(none)"}</text>
+        <text fg={muted}>press esc to close</text>
+      </box>
+    ))
+  }
 
   const theme = context.theme as { text?: Record<string, string | undefined> }
   const base = theme.text?.base ?? "#d7dce2"
@@ -91,29 +137,39 @@ function ProcessPanel(props: { sessionID: string }) {
   return (
     <box flexDirection="column" flexGrow={1} padding={1} gap={1}>
       <box flexDirection="row" gap={2}>
-        <text fg={base}>Processes</text>
-        <text fg={muted}>{openCount()} open · {closedCount()} closed · {filter()} · a/o/c filter · esc close</text>
+        <text fg={base}>Timeline</text>
+        <text fg={muted}>{openCount()} open · {closedCount()} closed · {filter()} · a/o/c filter · enter locate · esc close</text>
       </box>
       <Show when={error()}>
         <text fg={danger}>{error()}</text>
       </Show>
-      <Show when={visible().length > 0} fallback={<text fg={muted}>No processes in this session yet.</text>}>
+      <Show when={eventCount() > 0} fallback={<text fg={muted}>No operations in this session yet.</text>}>
         <box flexDirection="column">
-          <For each={visible()}>
-            {(event, index) => {
-              const active = () => index() === selected()
-              const tone = event.kind === "opened" ? success : muted
+          <For each={rows()}>
+            {(row) => {
+              if (row.kind === "turn") {
+                return (
+                  <box flexDirection="column" gap={0}>
+                    <text fg={success}>{`${formatClock(row.turn.time)}  ${trim(row.turn.text, 60)}`}</text>
+                  </box>
+                )
+              }
+              const active = () => row.index === selected()
+              const open = row.event.kind === "opened"
+              const tone = open ? success : muted
               return (
                 <box flexDirection="row" gap={1}>
                   <text fg={active() ? base : muted}>{active() ? ">" : " "}</text>
-                  <text fg={tone}>{event.kind === "opened" ? "●" : "○"}</text>
-                  <text fg={muted}>{formatClock(event.kind === "closed" ? (event.ended ?? event.started) : event.started)}</text>
-                  <text fg={base}>{trim(event.note || event.command, 56)}</text>
+                  <text fg={muted}>├─</text>
+                  <text fg={tone}>{open ? "●" : "○"}</text>
+                  <text fg={opColor(row.event.op, success, base, muted)}>{opBadge(row.event.op)}</text>
+                  <text fg={muted}>{formatClock(open ? row.event.started : (row.event.ended ?? row.event.started))}</text>
+                  <text fg={base}>{trim(row.event.label, 44)}</text>
                   <text fg={muted}>
-                    {event.note ? `${trim(event.command, 26)} · ` : ""}
-                    {statusLabel(event)}
-                    {event.pid !== undefined ? ` pid ${event.pid}` : ""}
-                    {` ${formatDuration(event.started, event.ended, now())}`}
+                    {row.event.detail ? `${trim(row.event.detail, 30)} · ` : ""}
+                    {statusLabel(row.event)}
+                    {row.event.pid !== undefined ? ` pid ${row.event.pid}` : ""}
+                    {` ${formatDuration(row.event.started, row.event.ended, now())}`}
                   </text>
                 </box>
               )
@@ -125,6 +181,53 @@ function ProcessPanel(props: { sessionID: string }) {
   )
 }
 
+/** Best-effort: find the message render node in the host tree and scroll it into view. */
+function scrollToMessage(context: { renderer?: unknown }, messageId: string): boolean {
+  try {
+    const renderer = context.renderer as {
+      root?: { findDescendantById?: (id: string) => { id?: string; parent?: unknown } | undefined }
+    } | undefined
+    const node = renderer?.root?.findDescendantById?.(messageId)
+    if (!node) return false
+    let cur: unknown = node
+    while (cur) {
+      const c = cur as { scrollChildIntoView?: (id: string) => void; parent?: unknown }
+      if (typeof c.scrollChildIntoView === "function") {
+        c.scrollChildIntoView(node.id ?? messageId)
+        return true
+      }
+      cur = c.parent
+    }
+  } catch {
+    // best-effort: fall through to the detail dialog
+  }
+  return false
+}
+
 function trim(value: string, max: number) {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value
+}
+
+function opBadge(op: string): string {
+  switch (op) {
+    case "shell": return "›"
+    case "grep": return "⌕"
+    case "read": return "▤"
+    case "write": return "✎"
+    case "edit": return "≡"
+    case "glob": return "*"
+    default: return "·"
+  }
+}
+
+function opColor(op: string, success: string, base: string, muted: string): string {
+  switch (op) {
+    case "shell": return success
+    case "grep":
+    case "read":
+    case "glob": return base
+    case "write":
+    case "edit": return base
+    default: return muted
+  }
 }

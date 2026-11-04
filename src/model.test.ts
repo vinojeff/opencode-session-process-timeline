@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { applyShell, formatDuration, statusLabel } from "./model.js"
+import { applyShell, describeTool, formatDuration, statusLabel } from "./model.js"
 import { replay } from "./log.js"
 
 test("open then close collapses to a single process row", () => {
@@ -14,20 +14,63 @@ test("open then close collapses to a single process row", () => {
   assert.equal(formatDuration(1_000, 4_000, 9_000), "3s")
 })
 
-test("replay reads shell tool calls from session messages", async () => {
-  const events = await replay({
-    message: {
-      async list() {
-        return {
-          data: [
-            { content: [{ type: "tool", id: "call_1", name: "shell", state: { status: "completed", input: { command: "npm test" }, metadata: { exit: 0 } }, time: { ran: 1_000, completed: 4_000 } }] },
-            { content: [{ type: "tool", id: "call_2", name: "read", state: { status: "completed", input: {} } }] },
-          ],
-        }
+test("replay groups shell and file tool calls under their user turn and records the message id", async () => {
+  const turns = await replay(
+    {
+      message: {
+        async list() {
+          return {
+            data: [
+              { id: "u1", type: "user", text: "run the suite", time: { created: 500 }, content: [] },
+              { id: "a1", type: "assistant", time: { created: 1_000 }, content: [{ type: "tool", id: "call_1", name: "shell", state: { status: "completed", input: { command: "npm test" }, metadata: { exit: 0 } }, time: { ran: 1_000, completed: 4_000 } }] },
+              { id: "u2", type: "user", text: "now build", time: { created: 2_000 }, content: [] },
+              { id: "a2", type: "assistant", time: { created: 3_000 }, content: [{ type: "tool", id: "call_2", name: "read", state: { status: "completed", input: { path: "src/config.ts", offset: 120, limit: 80 } }, time: { ran: 3_000, completed: 3_100 } }] },
+            ],
+          }
+        },
       },
     },
-  }, "ses_test")
-  assert.deepEqual(events.map((event) => event.kind), ["closed"])
-  assert.equal(events[0]?.command, "npm test")
-  assert.equal(events[0]?.exit, 0)
+    "ses_test",
+  )
+  assert.equal(turns.length, 2)
+  assert.equal(turns[0].text, "run the suite")
+  assert.equal(turns[0].events.length, 1)
+  assert.equal(turns[0].events[0]?.kind, "closed")
+  assert.equal(turns[0].events[0]?.op, "shell")
+  assert.equal(turns[0].events[0]?.command, "npm test")
+  assert.equal(turns[0].events[0]?.messageId, "a1")
+  assert.equal(turns[1].text, "now build")
+  assert.equal(turns[1].events.length, 1)
+  assert.equal(turns[1].events[0]?.op, "read")
+  assert.equal(turns[1].events[0]?.command, "src/config.ts")
+  assert.match(turns[1].events[0]?.label ?? "", /^read src\/config\.ts/)
+  assert.match(turns[1].events[0]?.detail ?? "", /L120-200/)
+  assert.equal(turns[1].events[0]?.messageId, "a2")
+})
+
+test("describeTool produces concise, substantive summaries for file ops", () => {
+  const g = describeTool("grep", { pattern: "timeout", include: "*.ts", path: "src" }, "")
+  assert.equal(g.label, `grep "timeout" in src`)
+  assert.equal(g.detail, "")
+
+  const gNote = describeTool("grep", { pattern: "timeout", path: "src" }, "find the config timeout")
+  assert.equal(gNote.label, "find the config timeout")
+  assert.match(gNote.detail, /in src/)
+  assert.match(gNote.detail, /timeout/)
+
+  const r = describeTool("read", { path: "src/config.ts", offset: 120, limit: 80 }, "")
+  assert.equal(r.label, "read src/config.ts")
+  assert.match(r.detail, /L120-200/)
+
+  const w = describeTool("write", { path: "docs/a.md", content: "abcde" }, "")
+  assert.equal(w.label, "write docs/a.md")
+  assert.match(w.detail, /5 chars/)
+
+  const e = describeTool("edit", { path: "src/x.ts", oldString: "timeout: 60", newString: "timeout: 30" }, "")
+  assert.equal(e.label, "edit src/x.ts")
+  assert.match(e.detail, /timeout: 60?→timeout: 30/)
+
+  const eNote = describeTool("edit", { path: "src/x.ts", oldString: "a", newString: "b" }, "bump the timeout")
+  assert.equal(eNote.label, "bump the timeout")
+  assert.match(eNote.detail, /src\/x\.ts/)
 })

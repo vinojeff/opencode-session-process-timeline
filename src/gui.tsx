@@ -1,22 +1,22 @@
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { Command, MenuItem, Panel, Plugin, usePlugin, type PanelTab } from "@opencode/plugin/gui"
-import { formatClock, formatDuration, statusLabel, type ProcessEvent } from "./model.js"
+import { formatClock, formatDuration, statusLabel, type ProcessEvent, type Turn } from "./model.js"
 import { replay, type LogClient } from "./log.js"
 
 const definition = Plugin.define({
   i18n: {
     en: {
-      "panel.title": "Processes",
+      "panel.title": "Timeline",
       "menu.open": "Process timeline",
       "command.open": "Open process timeline",
-      empty: "No processes in this session yet.",
+      empty: "No operations in this session yet.",
     },
   },
 })
 
 function Timeline(props: { sessionID: string }) {
   const ctx = usePlugin<typeof definition>()
-  const [events, setEvents] = createSignal<ProcessEvent[]>([])
+  const [turns, setTurns] = createSignal<Turn[]>([])
   const [filter, setFilter] = createSignal<"all" | "open" | "closed">("all")
   const [now, setNow] = createSignal(Date.now())
   const [error, setError] = createSignal("")
@@ -27,11 +27,11 @@ function Timeline(props: { sessionID: string }) {
   createMemo(() => {
     const sessionID = props.sessionID
     const controller = new AbortController()
-    setEvents([])
+    setTurns([])
     setError("")
     void replay(ctx.client as unknown as LogClient, sessionID, controller.signal)
       .then((loaded) => {
-        if (!controller.signal.aborted) setEvents(loaded)
+        if (!controller.signal.aborted) setTurns(loaded)
       })
       .catch((cause: unknown) => {
         if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause))
@@ -41,7 +41,7 @@ function Timeline(props: { sessionID: string }) {
 
   const refresh = (event: { data?: { sessionID?: string } }) => {
     if (event?.data?.sessionID !== props.sessionID) return
-    void replay(ctx.client as unknown as LogClient, props.sessionID).then(setEvents).catch(() => undefined)
+    void replay(ctx.client as unknown as LogClient, props.sessionID).then(setTurns).catch(() => undefined)
   }
   const abort = new AbortController()
   onCleanup(() => abort.abort())
@@ -61,9 +61,45 @@ function Timeline(props: { sessionID: string }) {
     }
   })()
 
-  const visible = createMemo(() => events().filter((event) => filter() === "all" || (filter() === "open" ? event.kind === "opened" : event.kind === "closed")))
-  const running = createMemo(() => events().filter((event) => event.kind === "opened").length)
-  const closed = createMemo(() => events().filter((event) => event.kind === "closed").length)
+  const visibleTurns = createMemo(() =>
+    turns()
+      .map((turn) => ({
+        ...turn,
+        events: turn.events.filter(
+          (event) => filter() === "all" || (filter() === "open" ? event.kind === "opened" : event.kind === "closed"),
+        ),
+      }))
+      .filter((turn) => turn.events.length > 0),
+  )
+  const totalCount = createMemo(() => turns().reduce((n, turn) => n + turn.events.length, 0))
+  const running = createMemo(() => turns().reduce((n, turn) => n + turn.events.filter((event) => event.kind === "opened").length, 0))
+  const closed = createMemo(() => turns().reduce((n, turn) => n + turn.events.filter((event) => event.kind === "closed").length, 0))
+
+  const locate = (event: ProcessEvent) => {
+    const meta = [
+      event.op !== "shell" ? `op: ${event.op}` : "",
+      event.cwd ? `cwd: ${event.cwd}` : "",
+      event.pid !== undefined ? `pid: ${event.pid}` : "",
+      `status: ${statusLabel(event)} · ${formatDuration(event.started, event.ended, now())}`,
+      event.signal ? `signal: ${event.signal}` : "",
+      event.messageId ? `message: ${event.messageId}` : "",
+    ].filter(Boolean)
+    ctx.dialogs.open((dialog) => (
+      <div>
+        <style>{css}</style>
+        <div class="spt-dlg">
+          <div class="spt-dlg-t">{trim(event.label, 100)}</div>
+          {event.op === "shell" && event.command && event.command !== event.label ? <pre class="spt-dlg-cmd">{event.command}</pre> : null}
+          <div class="spt-dlg-meta">
+            {meta.map((line) => (
+              <div>{line}</div>
+            ))}
+          </div>
+          <button onClick={() => dialog.close()}>Close</button>
+        </div>
+      </div>
+    ))
+  }
 
   return (
     <div class="spt">
@@ -75,28 +111,42 @@ function Timeline(props: { sessionID: string }) {
         <button class={filter() === "open" ? "on" : ""} onClick={() => setFilter("open")}>Open</button>
         <button class={filter() === "closed" ? "on" : ""} onClick={() => setFilter("closed")}>Closed</button>
       </div>
-      <Show when={error()}><div class="spt-error">{error()}</div></Show>
-      <Show when={visible().length > 0} fallback={<div class="spt-empty">{ctx.t("empty")}</div>}>
-        <ol>
-          <For each={visible()}>
-            {(event) => (
-              <li class={event.kind} title={event.command}>
-                <time>{formatClock(event.kind === "closed" ? (event.ended ?? event.started) : event.started)}</time>
-                <i />
-                <div>
-                  <strong>{trim(event.note || event.command, 140)}</strong>
-                  <em>
-                    {event.note ? `${trim(event.command, 90)} · ` : ""}
-                    {statusLabel(event)}
-                    {event.pid !== undefined ? ` · pid ${event.pid}` : ""}
-                    {` · ${formatDuration(event.started, event.ended, now())}`}
-                    {event.signal ? ` · ${event.signal}` : ""}
-                  </em>
-                </div>
-              </li>
-            )}
-          </For>
-        </ol>
+      <Show when={error()}>
+        <div class="spt-error">{error()}</div>
+      </Show>
+      <Show when={totalCount() > 0} fallback={<div class="spt-empty">{ctx.t("empty")}</div>}>
+        <For each={visibleTurns()}>
+          {(turn) => (
+            <details class="spt-turn">
+              <summary class="spt-turn-head">
+                <time>{formatClock(turn.time)}</time>
+                <strong>{trim(turn.text, 120)}</strong>
+                <em>{turn.events.length} ops</em>
+              </summary>
+              <ol class="spt-events">
+                <For each={turn.events}>
+                  {(event) => (
+                    <li class={event.kind} title={`${event.label} — click to locate`} onClick={() => locate(event)}>
+                      <time>{formatClock(event.kind === "closed" ? (event.ended ?? event.started) : event.started)}</time>
+                      <i />
+                      <div>
+                        <span class={`spt-badge ${event.op}`}>{opBadge(event.op)}</span>
+                        <strong>{trim(event.label, 120)}</strong>
+                        <em>
+                          {event.detail ? `${trim(event.detail, 80)} · ` : ""}
+                          {statusLabel(event)}
+                          {event.pid !== undefined ? ` · pid ${event.pid}` : ""}
+                          {` · ${formatDuration(event.started, event.ended, now())}`}
+                          {event.signal ? ` · ${event.signal}` : ""}
+                        </em>
+                      </div>
+                    </li>
+                  )}
+                </For>
+              </ol>
+            </details>
+          )}
+        </For>
       </Show>
     </div>
   )
@@ -110,20 +160,48 @@ const css = `
 .spt-bar button.on { background: color-mix(in srgb, currentColor 14%, transparent); }
 .spt-empty, .spt-error { opacity: .7; padding: 12px 2px; }
 .spt-error { color: var(--text-danger, #e06c75); }
-.spt ol { list-style: none; margin: 0; padding: 0 0 0 4px; }
-.spt li { display: grid; grid-template-columns: 58px 14px 1fr; gap: 6px; min-height: 38px; }
+.spt-turn { margin: 0 0 4px; border: 1px solid color-mix(in srgb, currentColor 10%, transparent); border-radius: 6px; }
+.spt-turn-head { display: flex; gap: 8px; align-items: baseline; padding: 6px 8px; cursor: pointer; list-style: none; }
+.spt-turn-head::-webkit-details-marker { display: none; }
+.spt-turn-head time { opacity: .5; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.spt-turn-head strong { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spt-turn-head em { opacity: .55; font-style: normal; font-size: 11px; white-space: nowrap; }
+.spt-events { list-style: none; margin: 0; padding: 0 0 0 8px; }
+.spt li { display: grid; grid-template-columns: 58px 14px 1fr; gap: 6px; min-height: 38px; cursor: pointer; }
+.spt li:hover { background: color-mix(in srgb, currentColor 6%, transparent); }
 .spt time { opacity: .55; font-variant-numeric: tabular-nums; padding-top: 1px; }
 .spt i { position: relative; }
 .spt i::before { content: ""; position: absolute; left: 5px; top: 0; bottom: 0; width: 1px; background: color-mix(in srgb, currentColor 20%, transparent); }
 .spt i::after { content: ""; position: absolute; left: 2px; top: 5px; width: 7px; height: 7px; border-radius: 50%; background: #3fb950; }
 .spt li.closed i::after { background: color-mix(in srgb, currentColor 45%, transparent); }
+.spt-badge { display: inline-block; margin-right: 6px; font-size: 10px; line-height: 1; padding: 2px 5px; border-radius: 4px; border: 1px solid color-mix(in srgb, currentColor 20%, transparent); opacity: .8; vertical-align: 1px; }
+.spt-badge.shell { color: #3fb950; }
+.spt-badge.grep, .spt-badge.read, .spt-badge.glob { color: #58a6ff; }
+.spt-badge.write, .spt-badge.edit { color: #d29922; }
 .spt strong, .spt em { display: block; font-style: normal; font-weight: 500; }
 .spt strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .spt em { opacity: .62; font-size: 11px; }
+.spt-dlg { font: 12px/1.5 ui-sans-serif, system-ui, sans-serif; color: var(--text-base, #d7dce2); min-width: 320px; }
+.spt-dlg-t { font-weight: 600; margin-bottom: 6px; }
+.spt-dlg-cmd { background: color-mix(in srgb, currentColor 6%, transparent); border: 1px solid color-mix(in srgb, currentColor 14%, transparent); border-radius: 6px; padding: 8px; white-space: pre-wrap; word-break: break-all; margin: 0 0 8px; }
+.spt-dlg-meta { opacity: .85; margin-bottom: 10px; }
+.spt-dlg button { border: 1px solid color-mix(in srgb, currentColor 18%, transparent); background: transparent; color: inherit; border-radius: 6px; padding: 4px 12px; cursor: pointer; }
 `
 
 function trim(value: string, max: number) {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value
+}
+
+function opBadge(op: string): string {
+  switch (op) {
+    case "shell": return "›"
+    case "grep": return "⌕"
+    case "read": return "▤"
+    case "write": return "✎"
+    case "edit": return "≡"
+    case "glob": return "*"
+    default: return "·"
+  }
 }
 
 export default Plugin.define({
@@ -200,4 +278,3 @@ export default Plugin.define({
     })()
   },
 })
-

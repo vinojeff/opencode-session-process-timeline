@@ -1,9 +1,18 @@
-export type ProcessStatus = "running" | "exited" | "timeout" | "killed"
+export type ProcessStatus = "running" | "exited" | "timeout" | "killed" | "error"
+
+/** The kind of operation a timeline row represents. */
+export type Op = "shell" | "grep" | "read" | "write" | "edit" | "glob" | "other"
 
 export interface ProcessEvent {
   readonly id: string
   readonly kind: "opened" | "closed"
+  readonly op: Op
+  /** Raw shell command (shell ops) or the primary target path (file/search ops). */
   readonly command: string
+  /** Concise human headline: the agent's narration if present, else a tool summary. */
+  readonly label: string
+  /** Concise key facts for the secondary line (path, line range, size, old→new). */
+  readonly detail: string
   readonly pid?: number
   readonly cwd?: string
   readonly status: ProcessStatus
@@ -11,8 +20,18 @@ export interface ProcessEvent {
   readonly signal?: string
   readonly started: number
   readonly ended?: number
-  /** The agent's narration text just before this command ran; used as the human label. */
+  /** The agent's narration text just before this call ran; used as the human label. */
   readonly note?: string
+  /** The session message id that contained this call, so a click can locate it. */
+  readonly messageId?: string
+}
+
+/** One user turn: a level-1 timeline group, with the operations it kicked off beneath it. */
+export interface Turn {
+  readonly id: string
+  readonly text: string
+  readonly time: number
+  events: ProcessEvent[]
 }
 
 export interface ShellLike {
@@ -26,31 +45,155 @@ export interface ShellLike {
   readonly time?: { readonly started?: number; readonly completed?: number }
 }
 
+/** A generic tool call part as stored in a session message. */
+export interface ToolCallLike {
+  readonly id?: string
+  readonly name?: string
+  readonly state?: {
+    readonly status?: string
+    readonly input?: Record<string, unknown> | string
+    readonly content?: readonly { readonly type?: string; readonly text?: string }[]
+    readonly metadata?: Record<string, unknown>
+    readonly error?: { readonly type?: string; readonly message?: string }
+  }
+  readonly time?: { readonly created?: number; readonly ran?: number; readonly completed?: number }
+}
+
 const MAX = 200
 
-export function applyShell(events: ProcessEvent[], kind: "opened" | "closed", shell: ShellLike | undefined, at: number, note = "") {
+function clip(value: string, max: number): string {
+  const s = value.trim()
+  if (!s) return ""
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s
+}
+
+function isString(v: unknown): v is string {
+  return typeof v === "string"
+}
+
+function isNumber(v: unknown): v is number {
+  return typeof v === "number"
+}
+
+/** Collapse a (possibly repeated) shell call into a single timeline row. */
+export function applyShell(events: ProcessEvent[], kind: "opened" | "closed", shell: ShellLike | undefined, at: number, note = "", messageId?: string) {
   if (!shell) return events
   const id = shell.id || `${shell.time?.started ?? at}:${shell.command ?? ""}`
+  const command = shell.command?.trim() || "(unknown command)"
   const status = normalizeStatus(shell.status, kind)
+  const intent = note.trim()
+  const label = intent ? intent : clip(command, 80)
+  const detail = intent ? clip(command, 120) : ""
   const next: ProcessEvent = {
     id,
     kind,
-    command: shell.command?.trim() || "(unknown command)",
-    pid: typeof shell.pid === "number" ? shell.pid : undefined,
+    op: "shell",
+    command,
+    label,
+    detail,
+    pid: isNumber(shell.pid) ? shell.pid : undefined,
     cwd: shell.cwd,
     status,
-    exit: typeof shell.exit === "number" ? shell.exit : undefined,
+    exit: isNumber(shell.exit) ? shell.exit : undefined,
     signal: shell.signal,
     started: shell.time?.started ?? at,
     ended: kind === "closed" ? (shell.time?.completed ?? at) : undefined,
-    note: note.trim() || undefined,
+    note: intent || undefined,
+    messageId,
   }
   const without = events.filter((event) => event.id !== next.id)
   return [...without, next].slice(-MAX)
 }
 
+/** Build a file/search tool call (grep/read/write/edit/glob) into a timeline row. */
+export function applyTool(events: ProcessEvent[], op: Op, call: ToolCallLike, at: number, note = "", messageId?: string) {
+  const input = call.state?.input && typeof call.state.input === "object" ? (call.state.input as Record<string, unknown>) : {}
+  const raw = call.state?.status
+  const status = raw === "running" || raw === "streaming" ? "running" : raw === "error" ? "error" : "exited"
+  const started = call.time?.ran ?? call.time?.created ?? at
+  const ended = call.time?.completed
+  const id = call.id || `${op}:${started}:${stringVal(input.path)}`
+  const { label, detail } = describeTool(op, input, note)
+  const event: ProcessEvent = {
+    id,
+    kind: status === "running" ? "opened" : "closed",
+    op,
+    command: clip(stringVal(input.path ?? input.command), 200) || op,
+    label,
+    detail,
+    status,
+    started,
+    ended: status === "running" ? undefined : ended ?? at,
+    note: note.trim() || undefined,
+    messageId,
+  }
+  const without = events.filter((e) => e.id !== id)
+  return [...without, event].slice(-MAX)
+}
+
+function stringVal(v: unknown): string {
+  if (isString(v)) return v
+  if (isNumber(v)) return String(v)
+  return ""
+}
+
+function numVal(v: unknown): number | undefined {
+  return isNumber(v) ? v : undefined
+}
+
+/** Concise, informative headline + key facts for a non-shell tool call. */
+export function describeTool(op: Op, input: Record<string, unknown>, note: string): { label: string; detail: string } {
+  const rawPath = stringVal(input.path ?? input.target ?? input.file)
+  const path = clip(rawPath, 48)
+  const scope = clip(stringVal(input.path ?? input.include ?? input.glob ?? input.dir), 60)
+  const pattern = clip(stringVal(input.pattern), 44)
+  const offset = numVal(input.offset)
+  const limit = numVal(input.limit)
+  const content = stringVal(input.content)
+  const command = clip(stringVal(input.command), 60)
+  const oldString = clip(stringVal(input.oldString), 30)
+  const newString = clip(stringVal(input.newString), 30)
+  const intent = note.trim()
+
+  switch (op) {
+    case "grep": {
+      const what = pattern ? `"${pattern}"` : "…"
+      const label = intent || `grep ${what}${scope ? ` in ${scope}` : ""}`
+      const detail = intent ? [scope ? `in ${scope}` : "", pattern ? `"${pattern}"` : ""].filter(Boolean).join(" · ") : ""
+      return { label, detail }
+    }
+    case "read": {
+      const range = [offset != null ? `L${offset}${limit != null ? `-${offset + limit}` : "+"}` : "", limit != null && offset == null ? `${limit} lines` : ""]
+        .filter(Boolean)
+        .join("")
+      const label = intent || `read ${path}`
+      const detail = [intent ? path : "", range].filter(Boolean).join(" · ")
+      return { label, detail }
+    }
+    case "write": {
+      const label = intent || `write ${path}`
+      const detail = [intent ? path : "", content ? `${content.length} chars` : ""].filter(Boolean).join(" · ")
+      return { label, detail }
+    }
+    case "edit": {
+      const change = oldString || newString ? `${oldString || "…"}→${newString || "…"}` : ""
+      const label = intent || `edit ${path}`
+      const detail = [intent ? path : "", change].filter(Boolean).join(" · ")
+      return { label, detail }
+    }
+    case "glob": {
+      const what = pattern ? `"${pattern}"` : "…"
+      const label = intent || `glob ${what}${scope ? ` in ${scope}` : ""}`
+      const detail = intent ? [scope ? `in ${scope}` : "", pattern ? `"${pattern}"` : ""].filter(Boolean).join(" · ") : ""
+      return { label, detail }
+    }
+    default:
+      return { label: intent || command || op, detail: intent ? (path ? path : "") : "" }
+  }
+}
+
 export function normalizeStatus(status: string | undefined, kind: "opened" | "closed"): ProcessStatus {
-  if (status === "running" || status === "exited" || status === "timeout" || status === "killed") return status
+  if (status === "running" || status === "exited" || status === "timeout" || status === "killed" || status === "error") return status
   return kind === "opened" ? "running" : "exited"
 }
 
@@ -76,6 +219,7 @@ export function statusLabel(event: ProcessEvent) {
   if (event.status === "running" || event.kind === "opened") return "working"
   if (event.status === "killed") return "killed"
   if (event.status === "timeout") return "timeout"
-  if (typeof event.exit === "number" && event.exit !== 0) return `exit ${event.exit}`
+  if (event.status === "error") return "error"
+  if (isNumber(event.exit) && event.exit !== 0) return `exit ${event.exit}`
   return "closed"
 }

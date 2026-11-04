@@ -1,4 +1,4 @@
-import { applyShell, type ProcessEvent, type ShellLike } from "./model.js"
+import { applyShell, applyTool, type Op, type ProcessEvent, type ShellLike, type ToolCallLike, type Turn } from "./model.js"
 
 export type LogClient = {
   message: {
@@ -6,46 +6,124 @@ export type LogClient = {
   }
 }
 
-interface ToolCall {
+interface ChatMessage {
   id?: string
-  name?: string
   type?: string
   text?: string
-  state?: { status?: string; input?: { command?: string; workdir?: string }; metadata?: { exit?: number; pid?: number } }
-  time?: { created?: number; ran?: number; completed?: number }
+  time?: { created?: number }
+  content?: unknown
 }
 
-export async function replay(client: LogClient, sessionID: string, signal?: AbortSignal) {
+/**
+ * Replays the session's messages into a hierarchical timeline: every user
+ * message is a level-1 turn, and the tool calls it kicked off (shell, grep,
+ * read, write, edit, glob) are the level-2 events beneath it. Events carry the
+ * message id so a click can locate the exact place the call ran.
+ */
+export async function replay(client: LogClient, sessionID: string, signal?: AbortSignal): Promise<Turn[]> {
   const response = await client.message.list({ sessionID, limit: 200 }, { signal })
-  const messages = unwrapMessages(response).slice().reverse()
-  let events: ProcessEvent[] = []
-  for (const message of messages) {
-    for (const { call, note } of toolsWithNote(message)) events = fold(events, call, note)
+  const messages = unwrapMessages(response)
+  const ordered = [...messages].sort((a, b) => messageTime(a) - messageTime(b))
+  const turns: Turn[] = []
+  let current: Turn | undefined
+  for (const message of ordered) {
+    if (isUserMessage(message)) {
+      current = {
+        id: message.id ?? `turn-${turns.length}`,
+        text: userText(message),
+        time: messageTime(message),
+        events: [],
+      }
+      turns.push(current)
+    }
+    const toolParts = toolsWithNote(message)
+    if (toolParts.length === 0) continue
+    if (!current) {
+      current = {
+        id: `turn-${turns.length}`,
+        text: "(session start)",
+        time: messageTime(message),
+        events: [],
+      }
+      turns.push(current)
+    }
+    const mid = message.id
+    for (const { call, note } of toolParts) {
+      current.events = fold(current.events, call, note, mid)
+    }
   }
-  return events.slice(-200)
+  return turns
 }
 
-export function fold(events: ProcessEvent[], call: ToolCall, note = "") {
-  if (call.name !== "shell" || !call.id) return events
-  if (isOpenCodeMeta(call.state?.input?.command)) return events
+/** Which tool names become timeline rows, and what op each maps to. */
+const TOOL_OPS: Record<string, Op> = {
+  shell: "shell",
+  grep: "grep",
+  read: "read",
+  write: "write",
+  edit: "edit",
+  glob: "glob",
+}
+
+export function fold(events: ProcessEvent[], call: ToolCallLike, note = "", messageId?: string) {
+  const name = call.name ?? ""
+  const op = TOOL_OPS[name]
+  if (!op || !call.id) return events
   const started = call.time?.ran ?? call.time?.created ?? Date.now()
-  const shell: ShellLike = {
-    id: call.id,
-    command: call.state?.input?.command,
-    cwd: call.state?.input?.workdir,
-    pid: call.state?.metadata?.pid,
-    status: call.state?.status === "running" ? "running" : "exited",
-    exit: call.state?.metadata?.exit,
-    time: { started, completed: call.time?.completed },
+
+  if (op === "shell") {
+    if (isOpenCodeMeta(inputString(call.state?.input, "command"))) return events
+    const shell: ShellLike = {
+      id: call.id,
+      command: inputString(call.state?.input, "command"),
+      cwd: inputString(call.state?.input, "workdir"),
+      pid: inputNumber(call.state?.metadata, "pid"),
+      status: call.state?.status === "running" ? "running" : "exited",
+      exit: inputNumber(call.state?.metadata, "exit"),
+      time: { started, completed: call.time?.completed },
+    }
+    const opened = applyShell(events, "opened", shell, started, note, messageId)
+    if (!call.time?.completed && call.state?.status === "running") return opened
+    return applyShell(opened, "closed", shell, call.time?.completed ?? Date.now(), note, messageId)
   }
-  const opened = applyShell(events, "opened", shell, started, note)
-  if (!call.time?.completed && call.state?.status === "running") return opened
-  return applyShell(opened, "closed", shell, call.time?.completed ?? Date.now(), note)
+
+  // File/search tools: a single row, open while running and closed once done.
+  return applyTool(events, op, call, started, note, messageId)
 }
 
-function unwrapMessages(response: unknown): Array<{ content?: unknown }> {
+function inputString(input: unknown, key: string): string | undefined {
+  const v = (input as Record<string, unknown> | undefined)?.[key]
+  return typeof v === "string" ? v : undefined
+}
+
+function inputNumber(input: unknown, key: string): number | undefined {
+  const v = (input as Record<string, unknown> | undefined)?.[key]
+  return typeof v === "number" ? v : undefined
+}
+
+function unwrapMessages(response: unknown): ChatMessage[] {
   const data = (response as { data?: unknown })?.data ?? response
-  return Array.isArray(data) ? (data as Array<{ content?: unknown }>) : []
+  return Array.isArray(data) ? (data as ChatMessage[]) : []
+}
+
+function isUserMessage(message: ChatMessage): boolean {
+  return message?.type === "user"
+}
+
+function messageTime(message: ChatMessage): number {
+  return message?.time?.created ?? 0
+}
+
+function userText(message: ChatMessage): string {
+  const text = (message?.text ?? "").trim()
+  if (text) return text.slice(0, 160)
+  const parts = Array.isArray(message.content) ? message.content : []
+  const t = parts
+    .filter((p) => p && typeof p === "object" && (p as Record<string, unknown>).type === "text")
+    .map((p) => ((p as Record<string, unknown>).text as string) ?? "")
+    .join(" ")
+    .trim()
+  return (t || "(user message)").slice(0, 160)
 }
 
 // Commands that are OpenCode's own operations (inspecting/managing OpenCode
@@ -61,9 +139,9 @@ function isOpenCodeMeta(command: string | undefined): boolean {
   return false
 }
 
-function toolsWithNote(message: { content?: unknown }): { call: ToolCall; note: string }[] {
+function toolsWithNote(message: ChatMessage): { call: ToolCallLike; note: string }[] {
   const parts = Array.isArray(message.content) ? message.content : []
-  const out: { call: ToolCall; note: string }[] = []
+  const out: { call: ToolCallLike; note: string }[] = []
   let note = ""
   for (const part of parts) {
     if (!part || typeof part !== "object") continue
@@ -72,7 +150,7 @@ function toolsWithNote(message: { content?: unknown }): { call: ToolCall; note: 
       const t = p.text.trim()
       if (t) note = note ? `${note} ${t}` : t
     } else if (p.type === "tool" || (typeof p.name === "string" && typeof p.id === "string")) {
-      out.push({ call: p as unknown as ToolCall, note })
+      out.push({ call: p as unknown as ToolCallLike, note })
       note = ""
     }
   }

@@ -1,7 +1,7 @@
 export type ProcessStatus = "running" | "exited" | "timeout" | "killed" | "error"
 
 /** The kind of operation a timeline row represents. */
-export type Op = "shell" | "grep" | "read" | "write" | "edit" | "glob" | "thinking" | "other"
+export type Op = "shell" | "grep" | "read" | "write" | "edit" | "glob" | "thinking" | "other" | "step"
 
 export interface ProcessEvent {
   readonly id: string
@@ -115,7 +115,7 @@ export function applyTool(events: ProcessEvent[], op: Op, call: ToolCallLike, at
   const started = call.time?.ran ?? call.time?.created ?? at
   const ended = call.time?.completed
   const id = call.id || `${op}:${started}:${stringVal(input.path)}`
-  const { label, detail } = describeTool(op, input, note)
+  const { label, detail } = describeTool(op, input, note, call.name ?? "")
   const event: ProcessEvent = {
     id,
     kind: status === "running" ? "opened" : "closed",
@@ -194,7 +194,7 @@ function fileBody(op: Op, state: ToolCallLike["state"]): string | undefined {
 }
 
 /** Concise, informative headline + key facts for a non-shell tool call. */
-export function describeTool(op: Op, input: Record<string, unknown>, note: string): { label: string; detail: string } {
+export function describeTool(op: Op, input: Record<string, unknown>, note: string, name = ""): { label: string; detail: string } {
   const rawPath = stringVal(input.path ?? input.target ?? input.file)
   const path = clip(rawPath, 48)
   const scope = clip(stringVal(input.path ?? input.include ?? input.glob ?? input.dir), 60)
@@ -239,9 +239,30 @@ export function describeTool(op: Op, input: Record<string, unknown>, note: strin
       const detail = intent ? [scope ? `in ${scope}` : "", pattern ? `"${pattern}"` : ""].filter(Boolean).join(" · ") : ""
       return { label, detail }
     }
-    default:
-      return { label: intent || command || op, detail: intent ? (path ? path : "") : "" }
+    default: {
+      // Generic tool (subagent, websearch, browser, skill, execute, webfetch, ...).
+      const summary = summarizeInput(input)
+      const label = intent || `${name || command || op}${summary ? ` ${summary}` : ""}`
+      const detail = intent ? summary : ""
+      return { label, detail }
+    }
   }
+}
+
+/** Pick the most informative short facts from a generic tool's input for the summary line. */
+function summarizeInput(input: Record<string, unknown>): string {
+  const keys = ["query", "url", "pattern", "command", "path", "dir", "id", "skill", "agent", "name", "expression", "code", "prompt"]
+  for (const key of keys) {
+    const v = input[key]
+    if (typeof v === "string" && v.trim()) return `${key}=${clip(v, 48)}`
+    if (Array.isArray(v) && v.length) return `${key}=${v.length}`
+  }
+  const first = Object.keys(input)[0]
+  if (first) {
+    const v = input[first]
+    return `${first}=${typeof v === "string" ? clip(v, 48) : typeof v == "object" ? "…" : String(v)}`
+  }
+  return ""
 }
 
 export function normalizeStatus(status: string | undefined, kind: "opened" | "closed"): ProcessStatus {
@@ -274,4 +295,138 @@ export function statusLabel(event: ProcessEvent) {
   if (event.status === "error") return "error"
   if (isNumber(event.exit) && event.exit !== 0) return `exit ${event.exit}`
   return "closed"
+}
+
+/** Minimal shape of a live session event, reduced to the fields the timeline needs. */
+export interface LiveEvent {
+  type?: string
+  created?: number
+  data?: {
+    sessionID?: string
+    id?: string
+    name?: string
+    input?: Record<string, unknown> | string
+    text?: string
+    content?: { type?: string; text?: string; uri?: string }[]
+    error?: { message?: string }
+    shell?: ShellLike & { time?: { started?: number; completed?: number } }
+    assistantMessageID?: string
+    [key: string]: unknown
+  }
+  [key: string]: unknown
+}
+
+const TOOL_OP_BY_NAME: Record<string, Op> = {
+  shell: "shell",
+  grep: "grep",
+  read: "read",
+  write: "write",
+  edit: "edit",
+  glob: "glob",
+}
+
+function opForToolName(name: string | undefined): Op {
+  if (!name) return "other"
+  return TOOL_OP_BY_NAME[name] ?? "other"
+}
+
+/**
+ * Merge a single live session event into the events of one turn. Tools that are
+ * still running (or other tools like subagent/websearch/browser) surface
+ * immediately as an open row, and are closed when a success/failed/ended event
+ * arrives — so long in-progress work shows up without waiting for the message
+ * snapshot to be committed.
+ */
+export function mergeLiveEvent(events: ProcessEvent[], ev: LiveEvent): ProcessEvent[] {
+  const d = ev.data ?? {}
+  const at = ev.created ?? Date.now()
+  const messageId = typeof d.assistantMessageID === "string" ? d.assistantMessageID : undefined
+  switch (ev.type) {
+    case "session.tool.called":
+    case "session.tool.input.started": {
+      const name = typeof d.name === "string" ? d.name : undefined
+      const input = d.input && typeof d.input === "object" ? (d.input as Record<string, unknown>) : {}
+      const id = typeof d.id === "string" ? d.id : `${name ?? "tool"}:${at}`
+      const op = opForToolName(name)
+      if (op === "shell") {
+        return applyShell(events, "opened", { id, command: stringVal(input.command), cwd: stringVal(input.workdir), status: "running", time: { started: at } }, at, "", messageId)
+      }
+      const call: ToolCallLike = {
+        id,
+        name,
+        state: { status: "running", input },
+        time: { ran: at },
+      }
+      return applyTool(events, op, call, at, "", messageId)
+    }
+    case "session.tool.success": {
+      const id = typeof d.id === "string" ? d.id : ""
+      return closeLive(events, id, at, "exited", contentToText(d.content))
+    }
+    case "session.tool.failed": {
+      const id = typeof d.id === "string" ? d.id : ""
+      return closeLive(events, id, at, "error", d.error?.message)
+    }
+    case "session.shell.started": {
+      const sh = d.shell
+      if (!sh) return events
+      const started = sh.time?.started ?? at
+      return applyShell(events, "opened", { id: sh.id, command: sh.command, cwd: sh.cwd, pid: sh.pid, status: "running", time: { started } }, started, "", messageId)
+    }
+    case "session.shell.ended": {
+      const sh = d.shell
+      if (!sh) return events
+      const started = sh.time?.started ?? at
+      const completed = sh.time?.completed ?? at
+      return applyShell(events, "closed", { id: sh.id, command: sh.command, pid: sh.pid, status: sh.status, exit: sh.exit, time: { started, completed } }, completed, "", messageId)
+    }
+    case "session.reasoning.started": {
+      return applyThinking(events, { text: "", created: at }, messageId)
+    }
+    case "session.reasoning.delta": {
+      const text = typeof d.text === "string" ? d.text : ""
+      return text && messageId ? appendThinking(events, messageId, text) : events
+    }
+    case "session.reasoning.ended": {
+      return closeThinking(events, messageId, at)
+    }
+    default:
+      return events
+  }
+}
+
+/** Close (finish) an existing live-opened row by id, keeping it in place. */
+function closeLive(events: ProcessEvent[], id: string, ended: number, status: ProcessStatus, body?: string): ProcessEvent[] {
+  if (!id) return events
+  return events.map((e) => {
+    if (e.id !== id) return e
+    return { ...e, kind: "closed", status, ended: e.ended ?? ended, body: body || e.body }
+  })
+}
+
+/** Append reasoning text to a live thinking row (matched by message id). */
+function appendThinking(events: ProcessEvent[], messageId: string, text: string): ProcessEvent[] {
+  return events.map((e) => {
+    if (e.op !== "thinking" || (e.messageId ?? "") !== messageId) return e
+    return { ...e, body: `${e.body ?? ""}${text}`, detail: clip(`${e.body ?? ""}${text}`, 60) }
+  })
+}
+
+/** Close a live thinking row once the reasoning stream ends. */
+function closeThinking(events: ProcessEvent[], messageId: string | undefined, ended: number): ProcessEvent[] {
+  if (!messageId) return events
+  return events.map((e) => {
+    if (e.op !== "thinking" || (e.messageId ?? "") !== messageId) return e
+    return { ...e, kind: "closed", status: "exited", ended: e.ended ?? ended }
+  })
+}
+
+function contentToText(content: { type?: string; text?: string; uri?: string }[] | undefined): string | undefined {
+  if (!content || !Array.isArray(content)) return undefined
+  const t = content
+    .filter((p) => p && p.type === "text" && typeof p.text === "string")
+    .map((p) => p.text as string)
+    .join("")
+    .trim()
+  return t ? clip(t, 24000) : undefined
 }

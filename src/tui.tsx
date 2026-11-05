@@ -1,8 +1,8 @@
 /** @jsxImportSource @opentui/solid */
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { Plugin, usePlugin } from "@opencode/plugin/tui"
-import { formatClock, formatDuration, statusLabel, type ProcessEvent, type Turn } from "./model.js"
-import { replay, type LogClient } from "./log.js"
+import { formatClock, formatDuration, statusLabel, type LiveEvent, type ProcessEvent, type Turn } from "./model.js"
+import { applySessionEvent, mergeSnapshot, replay, type LogClient } from "./log.js"
 
 const PANEL = "session-process-timeline.procs"
 
@@ -54,7 +54,7 @@ function ProcessPanel(props: { sessionID: string }) {
     setError("")
     void replay(context.client as unknown as LogClient, sessionID, controller.signal)
       .then((loaded) => {
-        if (!controller.signal.aborted) setTurns(loaded)
+        if (!controller.signal.aborted) setTurns((current) => mergeSnapshot(current, loaded))
       })
       .catch((cause: unknown) => {
         if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause))
@@ -64,9 +64,16 @@ function ProcessPanel(props: { sessionID: string }) {
   createMemo(() => reload(props.sessionID))
 
   const stop = context.data.listen(({ details }) => {
-    const event = details as { type?: string; data?: { sessionID?: string } }
-    if (event.data?.sessionID !== props.sessionID) return
-    if (event.type === "session.tool.called" || event.type === "session.tool.success" || event.type === "session.tool.failed") reload(props.sessionID)
+    const event = details as LiveEvent
+    const data = event.data as { sessionID?: string } | undefined
+    if (!data || data.sessionID !== props.sessionID) return
+    const type = event.type ?? ""
+    const relevant = /^session\.(tool|shell|reasoning)\./.exec(type)
+    if (!relevant) return
+    // Live-update in-progress ops as soon as they start/end.
+    setTurns((turns) => applySessionEvent(turns, event, props.sessionID))
+    // On a terminal event, reconcile with the committed snapshot.
+    if (/(tool\.(success|failed)|shell\.ended|reasoning\.ended)/.test(type)) reload(props.sessionID)
   })
   onCleanup(stop)
 
@@ -241,6 +248,8 @@ function opBadge(op: string): string {
     case "edit": return "≡"
     case "glob": return "*"
     case "thinking": return "◈"
+    case "step": return "⚙"
+    case "other": return "⊞"
     default: return "·"
   }
 }

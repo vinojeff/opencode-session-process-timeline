@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 import { Command, MenuItem, Panel, Plugin, usePlugin, type PanelTab } from "@opencode/plugin/gui"
-import { formatClock, formatDuration, statusLabel, type ProcessEvent, type Turn } from "./model.js"
-import { replay, type LogClient } from "./log.js"
+import { formatClock, formatDuration, statusLabel, type LiveEvent, type ProcessEvent, type Turn } from "./model.js"
+import { applySessionEvent, mergeSnapshot, replay, type LogClient } from "./log.js"
 
 const definition = Plugin.define({
   i18n: {
@@ -21,21 +21,10 @@ function Timeline(props: { sessionID: string }) {
   const [now, setNow] = createSignal(Date.now())
   const [error, setError] = createSignal("")
   const [openTurns, setOpenTurns] = createSignal<Set<string>>(new Set())
-  const [seenTurns, setSeenTurns] = createSignal<Set<string>>(new Set())
+  // Turns are collapsed by default; only the ones the user explicitly opens are
+  // tracked here. New events never re-open or re-close a turn.
   const applyTurns = (loaded: Turn[]) => {
-    setTurns(loaded)
-    const ids = new Set(loaded.map((turn) => turn.id))
-    const seen = seenTurns()
-    if (seen.size > 0) {
-      // Auto-expand turns that arrived after the initial load (so new turns are
-      // not collapsed), while leaving already-open/closed turns untouched.
-      setOpenTurns((prev) => {
-        const next = new Set(prev)
-        for (const id of ids) if (!seen.has(id)) next.add(id)
-        return next
-      })
-    }
-    setSeenTurns(ids)
+    setTurns((current) => mergeSnapshot(current, loaded))
   }
   const toggleTurn = (id: string, isOpen: boolean) =>
     setOpenTurns((prev) => {
@@ -63,9 +52,17 @@ function Timeline(props: { sessionID: string }) {
     onCleanup(() => controller.abort())
   })
 
-  const refresh = (event: { data?: { sessionID?: string } }) => {
-    if (event?.data?.sessionID !== props.sessionID) return
-    void replay(ctx.client as unknown as LogClient, props.sessionID).then((loaded) => applyTurns(loaded)).catch(() => undefined)
+  const refresh = (event: LiveEvent) => {
+    const data = event.data as { sessionID?: string } | undefined
+    if (!data || data.sessionID !== props.sessionID) return
+    const type = event.type ?? ""
+    if (!/^session\.(tool|shell|reasoning)\./.test(type)) return
+    // Live-update in-progress ops as soon as they start/end.
+    setTurns((turns) => applySessionEvent(turns, event, props.sessionID))
+    // On a terminal event, reconcile with the committed snapshot.
+    if (/(tool\.(success|failed)|shell\.ended|reasoning\.ended)/.test(type)) {
+      void replay(ctx.client as unknown as LogClient, props.sessionID).then((loaded) => applyTurns(loaded)).catch(() => undefined)
+    }
   }
   const abort = new AbortController()
   onCleanup(() => abort.abort())
@@ -73,10 +70,20 @@ function Timeline(props: { sessionID: string }) {
     try {
       const events = (ctx.client as unknown as {
         event: {
-          subscribe(options?: { types?: string[]; signal?: AbortSignal }): AsyncIterable<{ data?: { sessionID?: string } }>
+          subscribe(options?: { types?: string[]; signal?: AbortSignal }): AsyncIterable<LiveEvent>
         }
       }).event.subscribe({
-        types: ["session.tool.called", "session.tool.success", "session.tool.failed"],
+        types: [
+          "session.tool.called",
+          "session.tool.input.started",
+          "session.tool.success",
+          "session.tool.failed",
+          "session.shell.started",
+          "session.shell.ended",
+          "session.reasoning.started",
+          "session.reasoning.delta",
+          "session.reasoning.ended",
+        ],
         signal: abort.signal,
       })
       for await (const ev of events) refresh(ev)
@@ -182,7 +189,7 @@ function Timeline(props: { sessionID: string }) {
 
 const css = `
 .spt { height: 100%; overflow: auto; padding: 8px 10px 16px; font: 12px/1.4 ui-sans-serif, system-ui, sans-serif; color: var(--text-base, #d7dce2); }
-.spt-bar { display: flex; gap: 6px; align-items: center; position: sticky; top: 0; padding-bottom: 8px; }
+.spt-bar { display: flex; gap: 6px; align-items: center; padding-bottom: 8px; }
 .spt-bar span { opacity: .7; margin-right: 4px; }
 .spt-bar button { border: 1px solid color-mix(in srgb, currentColor 18%, transparent); background: transparent; color: inherit; border-radius: 999px; padding: 1px 8px; cursor: pointer; }
 .spt-bar button.on { background: color-mix(in srgb, currentColor 14%, transparent); }
@@ -191,6 +198,15 @@ const css = `
 .spt-turn { margin: 0 0 4px; border: 1px solid color-mix(in srgb, currentColor 10%, transparent); border-radius: 6px; }
 .spt-turn-head { display: flex; gap: 8px; align-items: baseline; padding: 6px 8px; cursor: pointer; list-style: none; }
 .spt-turn-head::-webkit-details-marker { display: none; }
+/* Pin the header of the turn being browsed to the top while scrolling, so a
+   click can collapse it again. */
+.spt-turn[open] > .spt-turn-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: color-mix(in srgb, currentColor 8%, #0d1117);
+  box-shadow: 0 1px 0 color-mix(in srgb, currentColor 14%, transparent);
+}
 .spt-turn-head time { opacity: .5; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .spt-turn-head strong { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .spt-turn-head em { opacity: .55; font-style: normal; font-size: 11px; white-space: nowrap; }
@@ -207,6 +223,8 @@ const css = `
 .spt-badge.grep, .spt-badge.read, .spt-badge.glob { color: #58a6ff; }
 .spt-badge.write, .spt-badge.edit { color: #d29922; }
 .spt-badge.thinking { color: #a371f7; }
+.spt-badge.other { color: #8b949e; }
+.spt-badge.step { color: #56d4dd; }
 .spt strong, .spt em { display: block; font-style: normal; font-weight: 500; }
 .spt strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .spt em { opacity: .62; font-size: 11px; }
@@ -231,6 +249,8 @@ function opBadge(op: string): string {
     case "edit": return "≡"
     case "glob": return "*"
     case "thinking": return "💭"
+    case "step": return "⚙"
+    case "other": return "⊞"
     default: return "·"
   }
 }

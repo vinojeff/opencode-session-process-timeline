@@ -1,4 +1,4 @@
-import { applyShell, applyThinking, applyTool, type Op, type ProcessEvent, type ShellLike, type ToolCallLike, type Turn } from "./model.js"
+import { applyShell, applyThinking, applyTool, mergeLiveEvent, type LiveEvent, type Op, type ProcessEvent, type ShellLike, type ToolCallLike, type Turn } from "./model.js"
 
 export type LogClient = {
   message: {
@@ -76,8 +76,8 @@ const TOOL_OPS: Record<string, Op> = {
 
 export function fold(events: ProcessEvent[], call: ToolCallLike, note = "", messageId?: string) {
   const name = call.name ?? ""
-  const op = TOOL_OPS[name]
-  if (!op || !call.id) return events
+  const op = TOOL_OPS[name] ?? "other"
+  if (!call.id) return events
   const started = call.time?.ran ?? call.time?.created ?? Date.now()
 
   if (op === "shell") {
@@ -150,6 +150,50 @@ function inputString(input: unknown, key: string): string | undefined {
 function inputNumber(input: unknown, key: string): number | undefined {
   const v = (input as Record<string, unknown> | undefined)?.[key]
   return typeof v === "number" ? v : undefined
+}
+
+/**
+ * Apply a live session event (tool/shell/reasoning lifecycle) to the current
+ * turns, so operations that are still in progress appear without waiting for
+ * the message snapshot to commit. Events are routed to the last turn (or a
+ * synthetic "(working)" turn when there is none yet).
+ */
+export function applySessionEvent(turns: Turn[], ev: LiveEvent, sessionID: string): Turn[] {
+  const d = ev.data ?? {}
+  if (d.sessionID !== sessionID) return turns
+  const type = ev.type ?? ""
+  const relevant = /^session\.(tool|shell|reasoning)\./.test(type)
+  if (!relevant) return turns
+  let list = turns
+  let target = list[list.length - 1]
+  if (!target) {
+    target = { id: `live-${ev.created ?? Date.now()}`, text: "(working)", time: ev.created ?? Date.now(), events: [] }
+    list = [target]
+  }
+  const events = mergeLiveEvent(target.events, ev)
+  if (events === target.events) return turns
+  const copy = list.slice()
+  copy[copy.length - 1] = { ...target, events }
+  return copy
+}
+
+/**
+ * Merge a fresh committed snapshot into the current in-memory turns, keeping any
+ * rows that are still open (running) and present in the current view but not yet
+ * committed in the snapshot (e.g. a long-running shell/tool). This avoids a
+ * reload flickering out in-progress work.
+ */
+export function mergeSnapshot(current: Turn[], loaded: Turn[]): Turn[] {
+  if (!loaded.length) return current
+  const opens = current.flatMap((t) => t.events).filter((e) => e.kind === "opened")
+  if (!opens.length) return loaded
+  const present = new Set(loaded.flatMap((t) => t.events.map((e) => e.id)))
+  const extra = opens.filter((e) => !present.has(e.id))
+  if (!extra.length) return loaded
+  const result = loaded.map((t) => ({ ...t, events: t.events.slice() }))
+  const last = result[result.length - 1]
+  if (last) last.events.push(...extra)
+  return result
 }
 
 function unwrapMessages(response: unknown): ChatMessage[] {

@@ -122,6 +122,46 @@ test("replay records reasoning as a thinking row before the tool calls", async (
   assert.equal(events[1]?.command, "src/config.ts")
 })
 
+test("replay handles a real SessionMessageShell message (type 'shell'); file/thinking still shown", async () => {
+  const turns = await replay(
+    {
+      message: {
+        async list() {
+          return {
+            data: [
+              // a real user message
+              { id: "u1", type: "user", text: "investigate", time: { created: 500 }, content: [] },
+              // a real v2.2.5 shell message: `SessionMessageShell`, NOT a tool part in `content`
+              { id: "sh1", type: "shell", shellID: "sh_1", command: "bun test", status: "exited", exit: 0, time: { created: 1_000, completed: 4_000 } },
+              // a real v2.2.5 assistant message with a `read` tool part + reasoning
+              {
+                id: "a1",
+                type: "assistant",
+                time: { created: 1_500 },
+                content: [
+                  { type: "reasoning", text: "Let me read the file.", time: { created: 1_500, completed: 2_000 } },
+                  { type: "tool", id: "call_1", name: "read", state: { status: "completed", input: { path: "src/config.ts", offset: 120, limit: 80 } }, time: { ran: 2_100, completed: 2_200 } },
+                ],
+              },
+            ],
+          }
+        },
+      },
+    },
+    "ses_real",
+  )
+  // There is at least one turn (the user prompt)
+  assert.ok(turns.length >= 1)
+  // Find events across all turns
+  const all = turns.flatMap((t) => t.events)
+  const ops = all.map((e) => e.op)
+  // The real shell message should be picked up (it is NOT currently — this is the bug).
+  assert.ok(ops.includes("shell"), `expected a shell row, got ops: ${JSON.stringify(ops)}`)
+  // File tool + thinking parts should show.
+  assert.ok(ops.includes("read"), `expected a read row, got ops: ${JSON.stringify(ops)}`)
+  assert.ok(ops.includes("thinking"), `expected a thinking row, got ops: ${JSON.stringify(ops)}`)
+})
+
 test("file ops populate body so click-through shows the full content", async () => {
   const turns = await replay(
     {

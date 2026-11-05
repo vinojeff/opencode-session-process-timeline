@@ -21,6 +21,22 @@ function Timeline(props: { sessionID: string }) {
   const [now, setNow] = createSignal(Date.now())
   const [error, setError] = createSignal("")
   const [openTurns, setOpenTurns] = createSignal<Set<string>>(new Set())
+  const [seenTurns, setSeenTurns] = createSignal<Set<string>>(new Set())
+  const applyTurns = (loaded: Turn[]) => {
+    setTurns(loaded)
+    const ids = new Set(loaded.map((turn) => turn.id))
+    const seen = seenTurns()
+    if (seen.size > 0) {
+      // Auto-expand turns that arrived after the initial load (so new turns are
+      // not collapsed), while leaving already-open/closed turns untouched.
+      setOpenTurns((prev) => {
+        const next = new Set(prev)
+        for (const id of ids) if (!seen.has(id)) next.add(id)
+        return next
+      })
+    }
+    setSeenTurns(ids)
+  }
   const toggleTurn = (id: string, isOpen: boolean) =>
     setOpenTurns((prev) => {
       const next = new Set(prev)
@@ -39,7 +55,7 @@ function Timeline(props: { sessionID: string }) {
     setError("")
     void replay(ctx.client as unknown as LogClient, sessionID, controller.signal)
       .then((loaded) => {
-        if (!controller.signal.aborted) setTurns(loaded)
+        if (!controller.signal.aborted) applyTurns(loaded)
       })
       .catch((cause: unknown) => {
         if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : String(cause))
@@ -49,7 +65,7 @@ function Timeline(props: { sessionID: string }) {
 
   const refresh = (event: { data?: { sessionID?: string } }) => {
     if (event?.data?.sessionID !== props.sessionID) return
-    void replay(ctx.client as unknown as LogClient, props.sessionID).then(setTurns).catch(() => undefined)
+    void replay(ctx.client as unknown as LogClient, props.sessionID).then((loaded) => applyTurns(loaded)).catch(() => undefined)
   }
   const abort = new AbortController()
   onCleanup(() => abort.abort())

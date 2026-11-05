@@ -10,8 +10,13 @@ interface ChatMessage {
   id?: string
   type?: string
   text?: string
-  time?: { created?: number }
+  time?: { created?: number; completed?: number; ran?: number }
   content?: unknown
+  // SessionMessageShell (a top-level message of type "shell", NOT a content tool part)
+  shellID?: string
+  command?: string
+  status?: string
+  exit?: number
 }
 
 /**
@@ -38,7 +43,8 @@ export async function replay(client: LogClient, sessionID: string, signal?: Abor
     }
     const reasoning = reasoningOf(message)
     const toolParts = toolsWithNote(message)
-    if (!reasoning && toolParts.length === 0) continue
+    const shell = shellOf(message)
+    if (!reasoning && toolParts.length === 0 && !shell) continue
     if (!current) {
       current = {
         id: `turn-${turns.length}`,
@@ -53,6 +59,7 @@ export async function replay(client: LogClient, sessionID: string, signal?: Abor
     for (const { call, note } of toolParts) {
       current.events = fold(current.events, call, note, mid)
     }
+    if (shell) current.events = foldShell(current.events, shell, mid)
   }
   return turns
 }
@@ -91,6 +98,48 @@ export function fold(events: ProcessEvent[], call: ToolCallLike, note = "", mess
 
   // File/search tools: a single row, open while running and closed once done.
   return applyTool(events, op, call, started, note, messageId)
+}
+
+interface ShellMessage {
+  readonly id: string
+  readonly command: string
+  readonly status: string
+  readonly exit?: number
+  readonly created?: number
+  readonly completed?: number
+}
+
+/** Extract a real OpenCode `SessionMessageShell` message (type "shell") into a shell row. */
+function shellOf(message: ChatMessage): ShellMessage | undefined {
+  if (message?.type !== "shell") return undefined
+  const command = typeof message.command === "string" ? message.command.trim() : ""
+  if (!command && typeof message.shellID !== "string") return undefined
+  const time = message.time ?? {}
+  const created = typeof time.created === "number" ? time.created : undefined
+  const completed = typeof time.completed === "number" ? time.completed : undefined
+  return {
+    id: typeof message.shellID === "string" ? message.shellID : message.id ?? `shell:${created ?? Date.now()}`,
+    command,
+    status: typeof message.status === "string" ? message.status : "exited",
+    exit: typeof message.exit === "number" ? message.exit : undefined,
+    created,
+    completed,
+  }
+}
+
+function foldShell(events: ProcessEvent[], shell: ShellMessage, messageId?: string): ProcessEvent[] {
+  if (!shell.command || isOpenCodeMeta(shell.command)) return events
+  const started = shell.created ?? Date.now()
+  const shellLike: ShellLike = {
+    id: shell.id,
+    command: shell.command,
+    status: shell.status,
+    exit: shell.exit,
+    time: { started, completed: shell.completed },
+  }
+  const opened = applyShell(events, "opened", shellLike, started, "", messageId)
+  if (shell.status === "running") return opened
+  return applyShell(opened, "closed", shellLike, shell.completed ?? Date.now(), "", messageId)
 }
 
 function inputString(input: unknown, key: string): string | undefined {

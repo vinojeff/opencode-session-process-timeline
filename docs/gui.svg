@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="470" viewBox="0 0 520 470" font-family="ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,sans-serif" font-size="13">
+  <rect width="520" height="470" fill="#111318"/>
+
+  <!-- panel tab bar -->
+  <text x="14" y="26" fill="#d7dce2" font-weight="600">Timeline</text>
+  <text x="96" y="27" fill="#8b949e">&#10005;</text>
+  <text x="120" y="27" fill="#8b949e">&#65291;</text>
+  <line x1="14" y1="40" x2="506" y2="40" stroke="rgba(255,255,255,.07)"/>
+
+  <!-- turn header (sticky) -->
+  <rect x="0" y="46" width="520" height="46" fill="rgba(255,255,255,.04)"/>
+  <circle cx="22" cy="69" r="5" fill="#3fb950"/>
+  <text x="34" y="74" fill="#d7dce2">&#9662;</text>
+  <text x="52" y="74" fill="#d7dce2" font-weight="600" font-size="14">Run a test task that uses subagent / websearch / browser / codegraph</text>
+  <text x="482" y="74" fill="#8b949e" text-anchor="end">17 ops</text>
+  <line x1="0" y1="92" x2="520" y2="92" stroke="rgba(255,255,255,.07)"/>
+
+  <!-- 1 -->
+  <text x="14" y="116" fill="#8b949e">16:01:00</text><text x="86" y="116" fill="#a371f7">&#9672;</text>
+  <text x="108" y="116" fill="#d7dce2" font-weight="500">The user wants me to investigate the cross&#8209;tool task</text>
+  <text x="108" y="132" fill="#8b949e">&#183; closed &#183; 16s</text>
+
+  <!-- 2 -->
+  <text x="14" y="152" fill="#8b949e">16:01:31</text><text x="86" y="152" fill="#3fb950">&#8250;</text>
+  <text x="108" y="152" fill="#d7dce2" font-weight="500">Run a test that exercises several tools</text>
+  <text x="108" y="168" fill="#8b949e">&#183; closed &#183; 481ms</text>
+
+  <!-- 3 -->
+  <text x="14" y="188" fill="#8b949e">16:01:31</text><text x="86" y="188" fill="#8b949e">&#9881;</text>
+  <text x="108" y="188" fill="#d7dce2" font-weight="500">execute code=await search(&#123; query: "explore", ...)</text>
+  <text x="108" y="204" fill="#8b949e">&#183; closed &#183; 415ms</text>
+
+  <!-- 4 -->
+  <text x="14" y="224" fill="#8b949e">16:01:33</text><text x="86" y="224" fill="#a371f7">&#9672;</text>
+  <text x="108" y="224" fill="#d7dce2" font-weight="500">thinking &#183; locate codegraph tools in the catalog</text>
+  <text x="108" y="240" fill="#8b949e">&#183; closed &#183; 942ms</text>
+
+  <!-- 5 -->
+  <text x="14" y="260" fill="#8b949e">16:01:34</text><text x="86" y="260" fill="#58a6ff">&#9636;</text>
+  <text x="108" y="260" fill="#d7dce2" font-weight="500">Let me locate the codegraph tools</text>
+  <text x="108" y="276" fill="#8b949e">code=const r = await search(...) &#183; closed &#183; 414ms</text>
+
+  <!-- 6 -->
+  <text x="14" y="296" fill="#8b949e">16:01:37</text><text x="86" y="296" fill="#8b949e">&#9881;</text>
+  <text x="108" y="296" fill="#d7dce2" font-weight="500">execute code=await search(&#123; query: "", limit: 200 ...)</text>
+  <text x="108" y="312" fill="#8b949e">&#183; closed &#183; 420ms</text>
+
+  <!-- 7 -->
+  <text x="14" y="332" fill="#8b949e">16:02:03</text><text x="86" y="332" fill="#a371f7">&#9672;</text>
+  <text x="108" y="332" fill="#d7dce2" font-weight="500">thinking &#183; the codegraph namespace is not present</text>
+  <text x="108" y="348" fill="#8b949e">&#183; closed &#183; 24s</text>
+
+  <!-- 8 -->
+  <text x="14" y="368" fill="#8b949e">16:02:04</text><text x="86" y="368" fill="#8b949e">&#8862;</text>
+  <text x="108" y="368" fill="#d7dce2" font-weight="500">agent=explore</text>
+  <text x="108" y="384" fill="#8b949e">&#183; closed &#183; 1s</text>
+
+  <!-- 9 -->
+  <text x="14" y="404" fill="#8b949e">16:02:06</text><text x="86" y="404" fill="#58a6ff">&#8985;</text>
+  <text x="108" y="404" fill="#d7dce2" font-weight="500">websearch query=opencode-session-process-timeline plugin</text>
+  <text x="108" y="420" fill="#8b949e">&#183; closed &#183; 3s</text>
+
+  <!-- 10 -->
+  <text x="14" y="440" fill="#8b949e">16:02:08</text><text x="86" y="440" fill="#8b949e">&#9881;</text>
+  <text x="108" y="440" fill="#d7dce2" font-weight="500">execute code=const out = &#123; codegraph: "not-present", ...)</text>
+  <text x="108" y="456" fill="#8b949e">&#183; closed &#183; 5s</text>
+</svg>

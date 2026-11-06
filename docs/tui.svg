@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="330" viewBox="0 0 880 330" font-family="'Cascadia Code','SF Mono',Consolas,Menlo,monospace" font-size="14">
+  <rect width="880" height="330" fill="#0d1117"/>
+  <text x="14" y="26" fill="#8b949e">Timeline   &#8202;2 open &#183; 38 closed &#183; all   &#8202;a/o/c filter &#183; enter locate &#183; esc close</text>
+
+  <!-- Turn 1 -->
+  <text x="14" y="56" fill="#3fb950">17:15:02  Investigate the flaky test</text>
+  <text x="24" y="78" fill="#8b949e">&#9500;&#9472;</text><text x="44" y="78" fill="#3fb950">&#9679;</text><text x="60" y="78" fill="#3fb950">&#8250;</text><text x="80" y="78" fill="#d7dce2">npm test</text><text x="360" y="78" fill="#8b949e">working</text><text x="520" y="78" fill="#6e7681">0.4s</text>
+  <text x="24" y="100" fill="#8b949e">&#9500;&#9472;</text><text x="44" y="100" fill="#8b949e">&#9675;</text><text x="60" y="100" fill="#58a6ff">&#8985;</text><text x="80" y="100" fill="#d7dce2">grep "timeout" in src</text><text x="360" y="100" fill="#8b949e">closed</text><text x="520" y="100" fill="#6e7681">0.3s</text>
+  <text x="24" y="122" fill="#8b949e">&#9500;&#9472;</text><text x="44" y="122" fill="#8b949e">&#9675;</text><text x="60" y="122" fill="#58a6ff">&#9636;</text><text x="80" y="122" fill="#d7dce2">read src/config.ts L120-200</text><text x="360" y="122" fill="#8b949e">closed</text><text x="520" y="122" fill="#6e7681">0.2s</text>
+  <text x="24" y="144" fill="#8b949e">&#9500;&#9472;</text><text x="44" y="144" fill="#8b949e">&#9675;</text><text x="60" y="144" fill="#a371f7">&#9672;</text><text x="80" y="144" fill="#d7dce2">thinking</text><text x="360" y="144" fill="#8b949e">closed</text><text x="520" y="144" fill="#6e7681">1.1s</text>
+
+  <!-- Turn 2 -->
+  <text x="14" y="174" fill="#3fb950">17:19:44  Bump the timeout in the config</text>
+  <text x="24" y="196" fill="#8b949e">&#9500;&#9472;</text><text x="44" y="196" fill="#8b949e">&#9675;</text><text x="60" y="196" fill="#8b949e">&#8862;</text><text x="80" y="196" fill="#d7dce2">websearch query=opencode schema</text><text x="360" y="196" fill="#8b949e">closed</text><text x="520" y="196" fill="#6e7681">1.4s</text>
+  <text x="24" y="218" fill="#8b949e">&#9500;&#9472;</text><text x="44" y="218" fill="#8b949e">&#9675;</text><text x="60" y="218" fill="#d29922">&#8801;</text><text x="80" y="218" fill="#d7dce2">edit src/config.ts   &#8202;timeout: 60&#8594;30</text><text x="360" y="218" fill="#8b949e">closed</text><text x="520" y="218" fill="#6e7681">0.1s</text>
+  <text x="24" y="240" fill="#8b949e">&#9500;&#9472;</text><text x="44" y="240" fill="#8b949e">&#9675;</text><text x="60" y="240" fill="#d29922">&#9998;</text><text x="80" y="240" fill="#d7dce2">write src/app.tsx</text><text x="360" y="240" fill="#8b949e">closed</text><text x="520" y="240" fill="#6e7681">0.2s</text>
+  <text x="24" y="262" fill="#8b949e">&#9500;&#9472;</text><text x="44" y="262" fill="#3fb950">&#9679;</text><text x="60" y="262" fill="#3fb950">&#8250;</text><text x="80" y="262" fill="#d7dce2">bun test</text><text x="360" y="262" fill="#8b949e">working</text><text x="520" y="262" fill="#6e7681">1.9s</text>
+</svg>

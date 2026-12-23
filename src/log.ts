@@ -27,8 +27,12 @@ interface ChatMessage {
  */
 export async function replay(client: LogClient, sessionID: string, signal?: AbortSignal): Promise<Turn[]> {
   const response = await client.message.list({ sessionID, limit: 200 }, { signal })
-  const messages = unwrapMessages(response)
-  const ordered = [...messages].sort((a, b) => messageTime(a) - messageTime(b))
+  return replayMessages(unwrapMessages(response))
+}
+
+/** Fold a raw session-message array (or `{ data }` wrapper) into turns. */
+export function replayMessages(messages: unknown): Turn[] {
+  const ordered = [...unwrapMessages(messages)].sort((a, b) => messageTime(a) - messageTime(b))
   const turns: Turn[] = []
   let current: Turn | undefined
   for (const message of ordered) {

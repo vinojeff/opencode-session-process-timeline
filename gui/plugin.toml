@@ -1,0 +1,9 @@
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "session-process-timeline"
+name = "Process timeline"
+version = "0.2.0"
+contract = "1.22"
+entry = "init.ts"
+description = "Show the shell/process timeline of an OpenCode session"
+license = "MIT"
+capabilities = ["server-rpc"]

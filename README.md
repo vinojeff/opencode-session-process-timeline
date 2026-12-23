@@ -22,7 +22,7 @@ The TUI `/procs` panel (left) and the Desktop Timeline panel (right). Every shel
   自动过滤 opencode 自身命令（`opencode plugin list`、`opencode log`、`opencode api get`、读取 `opencode.log`/`opencode.db` 等）。
 - **Auto-loads in Desktop** — the panel opens automatically for the active session.
   Desktop GUI 打开会话时自动弹出面板；也可用命令 `/procs`。
-- Targets the **OpenCode 2.2.x** client API (`message.list`, `event.subscribe`). Check version compatibility.
+- Targets **OpenCode 2.6.x**: TUI still uses `message.list`; Desktop GUI is a Psychoscript panel that reads turns over server RPC (`session.context` + live fold). Check version compatibility.
 
 ## Install / 安装
 
@@ -53,21 +53,20 @@ Each row shows:
 
 ## Data source / 数据来源
 
-The plugin reads the last `200` session messages via `client.message.list`, extracts `shell` and file/search tool calls (`grep` / `read` / `write` / `edit` / `glob`), and records each as a single operation row (collapsing `open`/`closed` into one). Shell commands that are clearly OpenCode's own operations are filtered out.
+The **TUI** reads the last `200` session messages via `client.message.list`. The **Desktop GUI** cannot import plugin `src/`; the server plugin folds the same snapshot from `session.context`, keeps a live in-memory cache, and exposes it as RPC `session-process-timeline.turns`. Both extract `shell` and file/search tool calls (`grep` / `read` / `write` / `edit` / `glob`) and collapse `open`/`closed` into one row. Shell commands that are clearly OpenCode's own operations are filtered out.
 
 ## Development / 开发
 
 ```bash
 bun install
 bun test                 # unit tests
-vite build               # build the GUI bundle -> dist/gui-experimental.cjs
 ```
 
-The GUI part is bundled with `vite` (see `vite.config.ts`) and published via the `./gui-experimental` export; the TUI and server parts are published as `src/` and transpiled by the OpenCode runtime.
+The Desktop GUI is a Psychoscript plugin (`gui/plugin.toml` + `gui/init.ts`) published via the `./gui-experimental` export. The TUI and server parts are published as `src/` and transpiled by the OpenCode runtime. There is no Vite / Electron `.cjs` bundle.
 
 ## Compatibility / 兼容性
 
-Built against `@opencode/plugin@2.2.5` (OpenCode 2.2.x). The GUI part uses the experimental `gui-experimental` API; the TUI and server parts are more stable. If you target a different OpenCode release, test the installed package (not only a workspace-linked copy) before publishing updates.
+Built against `@opencode/plugin@2.6.6` (OpenCode 2.6.x). The GUI part uses the experimental Psychoscript `gui-experimental` contract (`1.22`); the TUI and server parts are more stable. If you target a different OpenCode release, test the installed package (not only a workspace-linked copy) before publishing updates.
 
 **Packaging**: the TUI part renders JSX with OpenTUI, so the package must declare `@opentui/core`, `@opentui/solid`, and `solid-js` as `peerDependencies` (OpenCode provides them at runtime). Do not publish them as `devDependencies` only — they are not installed for consumers and the TUI fails to load with `Cannot find package '@opentui/solid'`.
 

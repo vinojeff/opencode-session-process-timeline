@@ -108,3 +108,41 @@ test("terminal event replays and keeps still-open rows", async () => {
   assert.equal(turns[0].events.some((e) => e.id === "live-1"), true)
   assert.equal(turns[0].events.some((e) => e.id === "c1"), true)
 })
+
+test("turns rejects when context throws", async () => {
+  const timeline = createTimeline({
+    async context() {
+      throw new Error("context failed")
+    },
+  })
+  await assert.rejects(() => timeline.turns("ses"), /context failed/)
+})
+
+test("cached sessions stay isolated", async () => {
+  const timeline = createTimeline({
+    async context(sessionID) {
+      return [
+        { id: "u1", type: "user", text: sessionID, time: { created: 500 }, content: [] },
+        {
+          id: "a1",
+          type: "assistant",
+          time: { created: 1000 },
+          content: [
+            {
+              type: "tool",
+              id: sessionID,
+              name: "read",
+              state: { status: "completed", input: { path: `${sessionID}.ts` } },
+              time: { ran: 1000, completed: 1100 },
+            },
+          ],
+        },
+      ]
+    },
+  })
+  const a = await timeline.turns("ses-a")
+  const b = await timeline.turns("ses-b")
+  assert.equal(a[0].events[0]?.id, "ses-a")
+  assert.equal(b[0].events[0]?.id, "ses-b")
+  assert.equal((await timeline.turns("ses-a"))[0].events[0]?.id, "ses-a")
+})

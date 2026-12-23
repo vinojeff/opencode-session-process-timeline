@@ -49,3 +49,27 @@ test("plugin setup registers turns handler", async () => {
   assert.equal(Array.isArray(result.turns), true)
   assert.equal(result.turns.length, 1)
 })
+
+test("plugin turns handler rejects when session.context throws", async () => {
+  const handlers: Record<string, (input: { sessionID: string }, ctx: { signal: AbortSignal }) => Promise<{ turns: unknown }>> = {}
+  const ctx = {
+    session: {
+      async context() {
+        throw new Error("context failed")
+      },
+    },
+    event: {
+      async *subscribe() {},
+    },
+    rpc: {
+      async register(_definition: unknown, next: typeof handlers) {
+        Object.assign(handlers, next)
+      },
+    },
+  }
+  await plugin.setup(ctx as never)
+  await assert.rejects(
+    () => handlers.turns({ sessionID: "ses" }, { signal: new AbortController().signal }),
+    /context failed/,
+  )
+})

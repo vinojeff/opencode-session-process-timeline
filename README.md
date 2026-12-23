@@ -53,7 +53,7 @@ Each row shows:
 
 ## Data source / 数据来源
 
-The **TUI** reads the last `200` session messages via `client.message.list`. The **Desktop GUI** cannot import plugin `src/`; the server plugin folds the same snapshot from `session.context`, keeps a live in-memory cache, and exposes it as RPC `session-process-timeline.turns`. Both extract `shell` and file/search tool calls (`grep` / `read` / `write` / `edit` / `glob`) and collapse `open`/`closed` into one row. Shell commands that are clearly OpenCode's own operations are filtered out.
+The **TUI** reads the last `200` session messages via `client.message.list`. The **Desktop GUI** cannot import plugin `src/`; the server plugin folds the same snapshot from `session.context` (no 200-message cap, so a long session may show more rows than the TUI), keeps a live in-memory cache, and exposes it as RPC `session-process-timeline.turns`. Both extract `shell` and file/search tool calls (`grep` / `read` / `write` / `edit` / `glob`) and collapse `open`/`closed` into one row. Shell commands that are clearly OpenCode's own operations are filtered out.
 
 ## Development / 开发
 

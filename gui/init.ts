@@ -151,28 +151,26 @@ module.exports = plugin.defineWindow((ctx) => {
       return
     }
     state.inflight = true
+    state.pending = false
     try {
-      do {
-        state.pending = false
-        const res = await Server.RpcAsync<{ turns?: Turn[] }, { sessionID: string }>(
-          "session-process-timeline",
-          "turns",
-          { sessionID: sessionId },
-        )
-        if (!res.ok) {
-          state.error = res.error || res.text || `RPC failed (${res.status})`
-        } else {
-          state.turns = Array.isArray(res.json?.turns) ? res.json.turns : []
-          state.error = ""
-        }
-      } while (state.pending)
+      const res = await Server.RpcAsync<{ turns?: Turn[] }, { sessionID: string }>(
+        "session-process-timeline",
+        "turns",
+        { sessionID: sessionId },
+      )
+      if (!res.ok) {
+        state.error = res.error || res.text || `RPC failed (${res.status})`
+      } else {
+        state.turns = Array.isArray(res.json?.turns) ? res.json.turns : []
+        state.error = ""
+      }
     } catch (cause) {
       state.error = cause instanceof Error ? cause.message : String(cause)
     } finally {
       state.inflight = false
       changed.Fire()
-      if (state.pending) void load(sessionId)
     }
+    if (state.pending) void load(sessionId)
   }
 
   function openTimeline(sessionId?: string) {
@@ -200,23 +198,30 @@ module.exports = plugin.defineWindow((ctx) => {
     Dialog.Open<EventDialogData>("event", { title, body, meta })
   }
 
-  const current = Sessions.Routed()
-  if (current) openTimeline(current.id)
-  Sessions.RoutedChanged.Connect((session) => {
-    if (session) openTimeline(session.id)
-  })
+  const pendingLoads = new Map<string, ReturnType<typeof setTimeout>>()
+  function scheduleLoad(sessionId: string) {
+    const existing = pendingLoads.get(sessionId)
+    if (existing !== undefined) clearTimeout(existing)
+    pendingLoads.set(
+      sessionId,
+      setTimeout(() => {
+        pendingLoads.delete(sessionId)
+        void load(sessionId)
+      }, 150),
+    )
+  }
 
   const onLive = (ev: ServerEvent<{ sessionID?: string }>) => {
     const sessionId = ev.data?.sessionID
     const routed = Sessions.Routed()
     if (!sessionId || !routed || sessionId !== routed.id) return
-    void load(sessionId)
+    scheduleLoad(sessionId)
   }
   Server.OnEvent("session.tool").Connect(onLive)
   Server.OnEvent("session.shell").Connect(onLive)
   Server.OnEvent("session.reasoning").Connect(onLive)
 
-  setInterval(() => {
+  const tick = setInterval(() => {
     const now = Date.now()
     let live = false
     for (const state of states.values()) {
@@ -225,6 +230,11 @@ module.exports = plugin.defineWindow((ctx) => {
     }
     if (live) changed.Fire()
   }, 1000)
+  task.signal.addEventListener("abort", () => {
+    clearInterval(tick)
+    for (const handle of pendingLoads.values()) clearTimeout(handle)
+    pendingLoads.clear()
+  })
 
   ctx.AddPanel({
     id: "timeline",
@@ -260,7 +270,7 @@ module.exports = plugin.defineWindow((ctx) => {
             }),
           ]),
           state.error ? ui.text(state.error, { color: "status-danger" }) : null,
-          shown.length === 0 && !state.error
+          shown.length === 0
             ? ui.text("No operations in this session yet.", { color: "text-weak" })
             : ui.col({ grow: 1, minH: 0, scrollY: true, gap: 6 }, shown.map((turn) =>
                 ui.collapsible(
@@ -350,5 +360,11 @@ module.exports = plugin.defineWindow((ctx) => {
     icon: "console",
     opened: (sessionId) => Layout.PanelState("timeline", sessionId) !== "closed",
     run: (sessionId) => openTimeline(sessionId ?? Sessions.Routed()?.id),
+  })
+
+  const current = Sessions.Routed()
+  if (current) openTimeline(current.id)
+  Sessions.RoutedChanged.Connect((session) => {
+    if (session) openTimeline(session.id)
   })
 })

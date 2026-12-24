@@ -47,6 +47,7 @@ interface EventDialogData {
   title: string
   description: string
   body?: string
+  kind: "markdown" | "code"
   facts: string[]
 }
 
@@ -366,44 +367,53 @@ module.exports = plugin.defineWindow((ctx) => {
   ctx.AddDialog<EventDialogData>({
     id: "event",
     title: "Operation",
-    size: "tall",
+    size: "x-large",
     render: (view, props) => {
       const data = props.data
       if (!data) return ui.text("No event.")
-      return ui.col({ h: "full", gap: 12, pad: 16 }, [
+      const body = data.body
+        ? ui.frame(
+            {
+              w: "full",
+              grow: 1,
+              minH: 240,
+              pad: 16,
+              radius: 8,
+              fill: "surface-1",
+              scrollY: true,
+            },
+            [
+              data.kind === "markdown"
+                ? ui.markdown({
+                    source: data.body,
+                    w: "full",
+                    size: "normal",
+                    selectable: true,
+                  })
+                : ui.text(data.body, {
+                    w: "full",
+                    color: "text-base",
+                    wrap: true,
+                    selectable: true,
+                    mono: true,
+                    size: 13,
+                    lineHeight: 20,
+                  }),
+            ],
+          )
+        : null
+      return ui.col({ h: "full", w: "full", gap: 16, pad: 20 }, [
         ui.dialogHeader({
           title: data.title,
           description: data.description,
-          wrapTitle: false,
+          wrapTitle: true,
         }),
-        data.body
-          ? ui.frame(
-              {
-                grow: 1,
-                minH: 0,
-                shrink: true,
-                pad: 12,
-                radius: 8,
-                fill: "surface-1",
-                scrollY: true,
-              },
-              [
-                ui.text(data.body, {
-                  color: "text-base",
-                  wrap: true,
-                  selectable: true,
-                  mono: true,
-                  size: 12,
-                  lineHeight: 18,
-                }),
-              ],
-            )
-          : null,
+        body,
         data.facts.length
           ? ui.row(
-              { gap: 8, wrap: true },
+              { gap: 12, wrap: true },
               data.facts.map((fact) =>
-                ui.text(fact, { color: "text-weaker", size: 11, noWrap: true }),
+                ui.text(fact, { color: "text-weaker", size: 12, wrap: true, shrink: true }),
               ),
             )
           : null,

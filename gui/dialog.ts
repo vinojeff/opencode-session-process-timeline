@@ -19,6 +19,7 @@ export type EventDialogData = {
   title: string
   description: string
   body?: string
+  kind: "markdown" | "code"
   facts: string[]
 }
 
@@ -34,5 +35,5 @@ export function eventDialog(event: EventDialogInput, now: number): EventDialogDa
     event.pid !== undefined ? `pid ${event.pid}` : "",
     event.signal ? `signal ${event.signal}` : "",
   ].filter(Boolean)
-  return { title, description, body, facts }
+  return { title, description, body, kind: event.op === "thinking" ? "markdown" : "code", facts }
 }

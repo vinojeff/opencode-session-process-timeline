@@ -21,6 +21,7 @@ test("eventDialog puts status in the header, not stacked op/message lines", () =
   assert.equal(dialog.title, "thinking")
   assert.equal(dialog.description, "closed · 3s")
   assert.equal(dialog.body, "The RPC envelope wraps turns in output.")
+  assert.equal(dialog.kind, "markdown")
   assert.deepEqual(dialog.facts, [])
 })
 
@@ -45,5 +46,6 @@ test("eventDialog keeps cwd and pid as facts, not an op: prefix", () => {
   assert.equal(dialog.title, "run the suite")
   assert.equal(dialog.description, "closed · 400ms")
   assert.equal(dialog.body, "bun test")
+  assert.equal(dialog.kind, "code")
   assert.deepEqual(dialog.facts, ["cwd /tmp/app", "pid 12"])
 })

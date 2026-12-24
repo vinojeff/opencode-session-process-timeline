@@ -77,6 +77,15 @@ function isNumber(v: unknown): v is number {
   return typeof v === "number"
 }
 
+/** Drop `undefined` so RPC JSON encoding (`Schema.Json`) accepts the row. */
+function compact<T extends object>(row: T): T {
+  const next = { ...row }
+  for (const key of Object.keys(next) as Array<keyof T>) {
+    if (next[key] === undefined) delete next[key]
+  }
+  return next
+}
+
 /** Collapse a (possibly repeated) shell call into a single timeline row. */
 export function applyShell(events: ProcessEvent[], kind: "opened" | "closed", shell: ShellLike | undefined, at: number, note = "", messageId?: string) {
   if (!shell) return events
@@ -86,7 +95,7 @@ export function applyShell(events: ProcessEvent[], kind: "opened" | "closed", sh
   const intent = note.trim()
   const label = intent ? intent : clip(command, 80)
   const detail = intent ? clip(command, 120) : ""
-  const next: ProcessEvent = {
+  const next = compact<ProcessEvent>({
     id,
     kind,
     op: "shell",
@@ -102,7 +111,7 @@ export function applyShell(events: ProcessEvent[], kind: "opened" | "closed", sh
     ended: kind === "closed" ? (shell.time?.completed ?? at) : undefined,
     note: intent || undefined,
     messageId,
-  }
+  })
   const without = events.filter((event) => event.id !== next.id)
   return [...without, next].slice(-MAX)
 }
@@ -116,7 +125,7 @@ export function applyTool(events: ProcessEvent[], op: Op, call: ToolCallLike, at
   const ended = call.time?.completed
   const id = call.id || `${op}:${started}:${stringVal(input.path)}`
   const { label, detail } = describeTool(op, input, note, call.name ?? "")
-  const event: ProcessEvent = {
+  const event = compact<ProcessEvent>({
     id,
     kind: status === "running" ? "opened" : "closed",
     op,
@@ -129,7 +138,7 @@ export function applyTool(events: ProcessEvent[], op: Op, call: ToolCallLike, at
     ended: status === "running" ? undefined : ended ?? at,
     note: note.trim() || undefined,
     messageId,
-  }
+  })
   const without = events.filter((e) => e.id !== id)
   return [...without, event].slice(-MAX)
 }
@@ -141,7 +150,7 @@ export function applyThinking(events: ProcessEvent[], reasoning: { text: string;
   const completed = reasoning.completed
   const running = completed == null
   const id = `${messageId ?? "think"}:${started}`
-  const event: ProcessEvent = {
+  const event = compact<ProcessEvent>({
     id,
     kind: running ? "opened" : "closed",
     op: "thinking",
@@ -153,7 +162,7 @@ export function applyThinking(events: ProcessEvent[], reasoning: { text: string;
     ended: running ? undefined : completed,
     body: text || undefined,
     messageId,
-  }
+  })
   const without = events.filter((e) => e.id !== id)
   return [...without, event].slice(-MAX)
 }
@@ -400,7 +409,7 @@ function closeLive(events: ProcessEvent[], id: string, ended: number, status: Pr
   if (!id) return events
   return events.map((e) => {
     if (e.id !== id) return e
-    return { ...e, kind: "closed", status, ended: e.ended ?? ended, body: body || e.body }
+    return compact<ProcessEvent>({ ...e, kind: "closed", status, ended: e.ended ?? ended, body: body || e.body })
   })
 }
 
@@ -408,7 +417,7 @@ function closeLive(events: ProcessEvent[], id: string, ended: number, status: Pr
 function appendThinking(events: ProcessEvent[], messageId: string, text: string): ProcessEvent[] {
   return events.map((e) => {
     if (e.op !== "thinking" || (e.messageId ?? "") !== messageId) return e
-    return { ...e, body: `${e.body ?? ""}${text}`, detail: clip(`${e.body ?? ""}${text}`, 60) }
+    return compact<ProcessEvent>({ ...e, body: `${e.body ?? ""}${text}`, detail: clip(`${e.body ?? ""}${text}`, 60) })
   })
 }
 
@@ -417,7 +426,7 @@ function closeThinking(events: ProcessEvent[], messageId: string | undefined, en
   if (!messageId) return events
   return events.map((e) => {
     if (e.op !== "thinking" || (e.messageId ?? "") !== messageId) return e
-    return { ...e, kind: "closed", status: "exited", ended: e.ended ?? ended }
+    return compact<ProcessEvent>({ ...e, kind: "closed", status: "exited", ended: e.ended ?? ended })
   })
 }
 

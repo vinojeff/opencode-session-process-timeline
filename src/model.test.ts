@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { applyShell, applyThinking, describeTool, formatDuration, mergeLiveEvent, statusLabel } from "./model.js"
-import { replay } from "./log.js"
+import { replay, replayMessages } from "./log.js"
 
 test("open then close collapses to a single process row", () => {
   const opened = applyShell([], "opened", { id: "sh_1", command: "bun test", pid: 42, status: "running", time: { started: 1_000 } }, 1_000)
@@ -281,4 +281,13 @@ test("mergeLiveEvent surfaces a long-running shell immediately (opened) and clos
   assert.equal(closed[0]?.kind, "closed")
   assert.equal(closed[0]?.status, "exited")
   assert.equal(closed[0]?.ended, 9_000)
+})
+
+test("replayMessages builds turns from a raw message array", () => {
+  const turns = replayMessages([
+    { id: "u1", type: "user", text: "run", time: { created: 500 }, content: [] },
+    { id: "a1", type: "assistant", time: { created: 1000 }, content: [{ type: "tool", id: "c1", name: "read", state: { status: "completed", input: { path: "a.ts" } }, time: { ran: 1000, completed: 1100 } }] },
+  ])
+  assert.equal(turns.length, 1)
+  assert.equal(turns[0].events[0]?.op, "read")
 })

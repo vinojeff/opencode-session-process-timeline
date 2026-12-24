@@ -141,6 +141,71 @@ function countKind(turns: Turn[], kind: "opened" | "closed") {
   return turns.reduce((n, turn) => n + turn.events.filter((event) => event.kind === kind).length, 0)
 }
 
+function eventMeta(event: ProcessEvent, now: number) {
+  return [
+    event.detail ? trim(event.detail, 80) : "",
+    statusLabel(event),
+    event.pid !== undefined ? `pid ${event.pid}` : "",
+    formatDuration(event.started, event.ended, now),
+    event.signal,
+  ]
+    .filter(Boolean)
+    .join(" · ")
+}
+
+function railDot(event: ProcessEvent) {
+  const live = event.kind === "opened" || event.status === "running"
+  return ui.box(
+    {
+      w: 7,
+      h: 7,
+      radius: 4,
+      fill: live ? "status-success" : "border-base",
+    },
+    [],
+  )
+}
+
+function eventRow(event: ProcessEvent, now: number, onPress: () => void) {
+  return ui.row(
+    {
+      key: event.id,
+      gap: 8,
+      minH: 38,
+      hover: "surface-hover",
+      cursor: "pointer",
+      onPress,
+    },
+    [
+      ui.text(formatClock(event.kind === "closed" ? (event.ended ?? event.started) : event.started), {
+        color: "text-weaker",
+        tabular: true,
+        noWrap: true,
+      }),
+      ui.box({ w: 14, h: "full" }, [
+        ui.box({
+          w: 1,
+          h: "full",
+          fill: "border-weak",
+          pin: { left: 6, top: 0, bottom: 0 },
+        }, []),
+        ui.box({ pin: { left: 3, top: 8 } }, [railDot(event)]),
+      ]),
+      ui.col({ grow: 1, shrink: true, gap: 2, py: 4, pr: 6 }, [
+        ui.row({ gap: 6, align: "center" }, [
+          ui.badge({
+            text: opBadge(event.op),
+            variant: badgeVariant(event),
+            help: event.op,
+          }),
+          ui.text(trim(event.label, 120), { color: "text-base", truncate: true, grow: 1, shrink: true }),
+        ]),
+        ui.text(eventMeta(event, now), { color: "text-weak", size: 11 }),
+      ]),
+    ],
+  )
+}
+
 module.exports = plugin.defineWindow((ctx) => {
   const { Server, Sessions, Layout, Dialog, Timeline } = ctx.services
   const changed = ctx.CreateSignal()
@@ -273,59 +338,59 @@ module.exports = plugin.defineWindow((ctx) => {
           state.error ? ui.text(state.error, { color: "status-danger" }) : null,
           shown.length === 0
             ? ui.text("No operations in this session yet.", { color: "text-weak" })
-            : ui.col({ grow: 1, minH: 0, scrollY: true, gap: 6 }, shown.map((turn) =>
-                ui.collapsible(
+            : ui.col({ grow: 1, minH: 0, scrollY: true, gap: 4 }, shown.map((turn) => {
+                const expanded = state.openTurns.has(turn.id)
+                const header = ui.frame(
                   {
-                    key: turn.id,
-                    title: `${formatClock(turn.time)}  ${trim(turn.text, 80)}`,
-                    badge: `${turn.events.length} ops`,
-                    open: state.openTurns.has(turn.id),
-                    size: "small",
-                    onToggle: (ev) => {
-                      if (ev.open) state.openTurns.add(turn.id)
-                      else state.openTurns.delete(turn.id)
+                    direction: "row",
+                    w: "full",
+                    gap: 8,
+                    px: 8,
+                    py: 6,
+                    align: "center",
+                    cursor: "pointer",
+                    hover: "surface-hover",
+                    fill: expanded ? "bg-base" : undefined,
+                    raise: expanded,
+                    stickyTop: expanded ? 0 : undefined,
+                    onPress: () => {
+                      if (expanded) state.openTurns.delete(turn.id)
+                      else state.openTurns.add(turn.id)
                       changed.Fire()
                     },
                   },
-                  turn.events.map((event) =>
-                    ui.row(
-                      {
-                        key: event.id,
-                        gap: 8,
-                        pad: 6,
-                        hover: "surface-hover",
-                        cursor: "pointer",
-                        onPress: () => locate(props.sessionId, event),
-                      },
-                      [
-                        ui.text(formatClock(event.kind === "closed" ? (event.ended ?? event.started) : event.started), {
-                          color: "text-weaker",
-                        }),
-                        ui.badge({
-                          text: opBadge(event.op),
-                          variant: badgeVariant(event),
-                          help: event.op,
-                        }),
-                        ui.col({ grow: 1, shrink: true, gap: 2 }, [
-                          ui.text(trim(event.label, 120), { color: "text-base" }),
-                          ui.text(
-                            [
-                              event.detail ? trim(event.detail, 80) : "",
-                              statusLabel(event),
-                              event.pid !== undefined ? `pid ${event.pid}` : "",
-                              formatDuration(event.started, event.ended, state.now),
-                              event.signal,
-                            ]
-                              .filter(Boolean)
-                              .join(" · "),
-                            { color: "text-weak" },
+                  [
+                    ui.icon(expanded ? "chevron-down" : "chevron-right", { size: 12, color: "icon-weak" }),
+                    ui.text(formatClock(turn.time), { color: "text-weaker", tabular: true, noWrap: true }),
+                    ui.text(trim(turn.text, 120), {
+                      color: "text-base",
+                      weight: "semibold",
+                      truncate: true,
+                      grow: 1,
+                      shrink: true,
+                    }),
+                    ui.text(`${turn.events.length} ops`, { color: "text-weaker", size: 11, noWrap: true }),
+                  ],
+                )
+                return ui.col(
+                  {
+                    key: turn.id,
+                    border: "border-weak",
+                    radius: 6,
+                  },
+                  [
+                    header,
+                    expanded
+                      ? ui.col(
+                          { pl: 8, pb: 4 },
+                          turn.events.map((event) =>
+                            eventRow(event, state.now, () => locate(props.sessionId, event)),
                           ),
-                        ]),
-                      ],
-                    ),
-                  ),
-                ),
-              )),
+                        )
+                      : null,
+                  ],
+                )
+              })),
         ])
       }),
   })

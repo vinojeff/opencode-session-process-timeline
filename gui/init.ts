@@ -1,5 +1,6 @@
 const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
+const { turnsFromRpcJson } = require("./turns")
 
 type Filter = "all" | "open" | "closed"
 type Op = "shell" | "grep" | "read" | "write" | "edit" | "glob" | "thinking" | "other" | "step"
@@ -153,7 +154,7 @@ module.exports = plugin.defineWindow((ctx) => {
     state.inflight = true
     state.pending = false
     try {
-      const res = await Server.RpcAsync<{ turns?: Turn[] }, { sessionID: string }>(
+      const res = await Server.RpcAsync<{ turns?: Turn[]; output?: { turns?: Turn[] } }, { sessionID: string }>(
         "session-process-timeline",
         "turns",
         { sessionID: sessionId },
@@ -161,7 +162,7 @@ module.exports = plugin.defineWindow((ctx) => {
       if (!res.ok) {
         state.error = res.error || res.text || `RPC failed (${res.status})`
       } else {
-        state.turns = Array.isArray(res.json?.turns) ? res.json.turns : []
+        state.turns = turnsFromRpcJson(res.json) as Turn[]
         state.error = ""
       }
     } catch (cause) {

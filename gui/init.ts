@@ -1,5 +1,7 @@
 const plugin = require("@opencode/plugin")
 const ui = require("@opencode/ui")
+const { eventDialog } = require("./dialog")
+const { formatDuration, statusLabel } = require("./format")
 const { turnsFromRpcJson } = require("./turns")
 
 type Filter = "all" | "open" | "closed"
@@ -43,8 +45,9 @@ interface SessionState {
 
 interface EventDialogData {
   title: string
+  description: string
   body?: string
-  meta: string[]
+  facts: string[]
 }
 
 const states = new Map<string, SessionState>()
@@ -69,31 +72,10 @@ function trim(value: string, max: number) {
   return value.length > max ? `${value.slice(0, max - 1)}…` : value
 }
 
-function formatDuration(started: number, ended: number | undefined, now: number) {
-  const ms = Math.max(0, (ended ?? now) - started)
-  if (ms < 1000) return `${ms}ms`
-  const seconds = Math.floor(ms / 1000)
-  if (seconds < 60) return `${seconds}s`
-  const minutes = Math.floor(seconds / 60)
-  const rest = seconds % 60
-  if (minutes < 60) return `${minutes}m ${rest}s`
-  const hours = Math.floor(minutes / 60)
-  return `${hours}h ${minutes % 60}m`
-}
-
 function formatClock(time: number) {
   const date = new Date(time)
   const pad = (value: number) => String(value).padStart(2, "0")
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
-}
-
-function statusLabel(event: ProcessEvent) {
-  if (event.status === "running" || event.kind === "opened") return "working"
-  if (event.status === "killed") return "killed"
-  if (event.status === "timeout") return "timeout"
-  if (event.status === "error") return "error"
-  if (typeof event.exit === "number" && event.exit !== 0) return `exit ${event.exit}`
-  return "closed"
 }
 
 function opBadge(op: Op): string {
@@ -246,22 +228,8 @@ module.exports = plugin.defineWindow((ctx) => {
   }
 
   function locate(sessionId: string, event: ProcessEvent) {
-    const meta = [
-      event.op !== "shell" ? `op: ${event.op}` : "",
-      event.cwd ? `cwd: ${event.cwd}` : "",
-      event.pid !== undefined ? `pid: ${event.pid}` : "",
-      `status: ${statusLabel(event)} · ${formatDuration(event.started, event.ended, getState(sessionId).now)}`,
-      event.signal ? `signal: ${event.signal}` : "",
-      event.messageId ? `message: ${event.messageId}` : "",
-    ].filter(Boolean)
-    const title = event.op === "thinking" ? "💭 thinking" : trim(event.label, 100)
-    const body = event.body || (event.op === "shell" && event.command && event.command !== event.label ? event.command : undefined)
-    if (event.body) {
-      Dialog.Open<EventDialogData>("event", { title, body: event.body, meta })
-      return
-    }
-    if (event.messageId && Timeline.ScrollToMessage(sessionId, event.messageId, { highlight: true })) return
-    Dialog.Open<EventDialogData>("event", { title, body, meta })
+    if (!event.body && event.messageId && Timeline.ScrollToMessage(sessionId, event.messageId, { highlight: true })) return
+    Dialog.Open<EventDialogData>("event", eventDialog(event, getState(sessionId).now))
   }
 
   const pendingLoads = new Map<string, ReturnType<typeof setTimeout>>()
@@ -398,14 +366,47 @@ module.exports = plugin.defineWindow((ctx) => {
   ctx.AddDialog<EventDialogData>({
     id: "event",
     title: "Operation",
-    size: "medium",
+    size: "tall",
     render: (view, props) => {
       const data = props.data
       if (!data) return ui.text("No event.")
-      return ui.col({ gap: 8, pad: 8 }, [
-        ui.dialogHeader({ title: data.title }),
-        data.body ? ui.text(data.body, { color: "text-base" }) : null,
-        ...data.meta.map((line) => ui.text(line, { color: "text-weak" })),
+      return ui.col({ h: "full", gap: 12, pad: 16 }, [
+        ui.dialogHeader({
+          title: data.title,
+          description: data.description,
+          wrapTitle: false,
+        }),
+        data.body
+          ? ui.frame(
+              {
+                grow: 1,
+                minH: 0,
+                shrink: true,
+                pad: 12,
+                radius: 8,
+                fill: "surface-1",
+                scrollY: true,
+              },
+              [
+                ui.text(data.body, {
+                  color: "text-base",
+                  wrap: true,
+                  selectable: true,
+                  mono: true,
+                  size: 12,
+                  lineHeight: 18,
+                }),
+              ],
+            )
+          : null,
+        data.facts.length
+          ? ui.row(
+              { gap: 8, wrap: true },
+              data.facts.map((fact) =>
+                ui.text(fact, { color: "text-weaker", size: 11, noWrap: true }),
+              ),
+            )
+          : null,
       ])
     },
   })
